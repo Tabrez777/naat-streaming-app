@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate,useLocation } from 'react-router-dom';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -61,10 +61,12 @@ const Sidebar = ({ playlists = [], setPlaylists, onPlaylistSelect, activeTab, se
   const [renameModal, setRenameModal] = useState({ isOpen: false, playlistId: null, newName: "" });
 
   useEffect(() => {
-    const handleClickOutside = () => setContextMenu({...contextMenu,visible:false});
-    document.addEventListener("click",handleClickOutside);
-    return () => document.removeEventListener("click",handleClickOutside);
-  }, [contextMenu]);
+    const handleClickOutside = () => {
+      setContextMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    };
+    document.addEventListener("click", handleClickOutside);
+    return () => document.removeEventListener("click", handleClickOutside);
+  }, []);
 
   const handleRightClick = (e, playlist) => {
     e.preventDefault(); 
@@ -119,24 +121,30 @@ const Sidebar = ({ playlists = [], setPlaylists, onPlaylistSelect, activeTab, se
 
   return (
     <>
-      {/* ✨ FIX 1: Mobile Backdrop - Tapping anywhere outside the sidebar on mobile closes it */}
+      {/* ✨ Mobile Backdrop - Tapping anywhere outside the sidebar on mobile closes it */}
       {isOpen && (
         <div 
-          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40 md:hidden"
+          className="fixed inset-0 bg-black/70 backdrop-blur-sm z-[10000] md:hidden"
           onClick={onClose}
         />
       )}
 
-      {/* ✨ FIX 2: Used h-[100dvh] and added mobile bottom padding (pb-28) so playlists aren't hidden behind PlayBar */}
-       <aside className={`h-[100dvh] text-white flex flex-col pt-3 pb-28 md:pb-6 select-none border-neutral-900 fixed md:relative top-0 left-0 z-50 bg-black md:bg-transparent overflow-hidden ${
-        isAuthViewOpen 
-          ? 'w-0 px-0 opacity-0 border-none -translate-x-full' // Completely hide during Login
-          : `px-4 ${isOpen ? 'translate-x-0 w-64' : '-translate-x-full w-64 md:translate-x-0'}` // Normal Behavior
-      }`} style={{ 
-          width: isAuthViewOpen ? 0 : (window.innerWidth < 768 ? 256 : sidebarWidth),
+      {/* ✨ Mobile Drawer + Desktop Resizable Sidebar */}
+      <aside
+        className={`h-[100dvh] md:h-full text-white flex flex-col pt-3 pb-28 md:pb-6 select-none border-neutral-900 fixed md:relative top-0 left-0 z-[10001] md:z-20 bg-black md:bg-transparent overflow-hidden transition-[translate,transform] duration-300 ease-in-out ${
+          isOpen
+            ? 'translate-x-0 w-64 px-4'
+            : '-translate-x-full w-64 px-4 md:translate-x-0'
+        } ${
+          isAuthViewOpen
+            ? 'md:w-0 md:px-0 md:opacity-0 md:border-none'
+            : 'md:w-[var(--sidebar-width)]'
+        }`}
+        style={{
+          '--sidebar-width': `${sidebarWidth}px`,
           borderRight: isAuthViewOpen ? 'none' : '1.4px solid #77686856',
-          transition: 'transform 300ms ease-in-out'
-      }}>
+        }}
+      >
         
         {/* Drag handle for resizing (Desktop only) */}
         {!isAuthViewOpen && (

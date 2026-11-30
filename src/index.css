@@ -27,11 +27,10 @@ html, body {
   * {
     -webkit-tap-highlight-color: transparent;
   }
-  /* Use GPU compositing for smooth scrolling */
+  /* Use GPU compositing for smooth touch scrolling without overloading mobile layers */
   .overflow-x-auto,
   .overflow-y-auto {
     -webkit-overflow-scrolling: touch;
-    will-change: scroll-position;
   }
   /* Reduce heavy box-shadows on cards */
   .group\/card:hover {

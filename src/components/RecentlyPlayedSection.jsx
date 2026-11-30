@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect } from 'react';
 
 const RecentlyPlayedSection = ({ onPlay, recentlyPlayed = [] }) => {
   const scrollRef = useRef(null);
@@ -30,13 +30,13 @@ const RecentlyPlayedSection = ({ onPlay, recentlyPlayed = [] }) => {
   const getCategoryBadge = (category) => {
     const cat = category ? category.toLowerCase() : '';
     if (cat === 'naat') {
-      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-20 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-[#1ed760] border border-[#1ed760]/40 shadow-md">NAAT</div>;
+      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-10 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-[#1ed760] border border-[#1ed760]/40 shadow-md pointer-events-none">NAAT</div>;
     } else if (cat === 'qawwali') {
-      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-20 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-purple-400 border border-purple-500/40 shadow-md">QAWWALI</div>;
+      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-10 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-purple-400 border border-purple-500/40 shadow-md pointer-events-none">QAWWALI</div>;
     } else if (cat === 'tilawat') {
-      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-20 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-amber-400 border border-amber-500/40 shadow-md">TILAWAT</div>;
+      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-10 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-amber-400 border border-amber-500/40 shadow-md pointer-events-none">TILAWAT</div>;
     } else {
-      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-20 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-sky-400 border border-sky-500/40 shadow-md">AUDIO</div>;
+      return <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-10 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-sky-400 border border-sky-500/40 shadow-md pointer-events-none">AUDIO</div>;
     }
   };
 
@@ -49,16 +49,16 @@ const RecentlyPlayedSection = ({ onPlay, recentlyPlayed = [] }) => {
         isGrid ? 'w-full' : 'min-w-[140px] w-[140px] md:min-w-[200px] md:w-[200px]'
       }`}
     >
-      <div className="relative aspect-square mb-2 md:mb-4 rounded-lg md:rounded-xl overflow-hidden shadow-md bg-neutral-800">
-        
-        {/* ✨ INTELLIGENT DYNAMIC BADGE */}
+      <div className="relative isolate aspect-square mb-2 md:mb-4 rounded-lg md:rounded-xl overflow-hidden shadow-md bg-neutral-800">
+        {/* ✨ INTELLIGENT DYNAMIC BADGE (z-10 inside isolate) */}
         {getCategoryBadge(song.category)}
 
         <img 
           src={song.coverUrl} 
           alt={song.title} 
           loading="lazy"
-          className="w-full h-full object-cover transition-transform duration-500 group-hover/card:scale-105"
+          decoding="async"
+          className="w-full h-full object-cover transition-transform duration-500 md:group-hover/card:scale-105"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity duration-300"></div>
         <div className="absolute bottom-1.5 right-1.5 md:bottom-2 md:right-2 translate-y-6 opacity-0 group-hover/card:translate-y-0 group-hover/card:opacity-100 transition-all duration-300 ease-out z-10">
@@ -146,11 +146,11 @@ const RecentlyPlayedSection = ({ onPlay, recentlyPlayed = [] }) => {
       </div>
 
       {/* Hover Scroll Arrows */}
-      <button onClick={() => scroll('left')} className="absolute opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer left-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-20 shadow-2xl border border-neutral-700/80 hover:border-sky-400">
+      <button onClick={() => scroll('left')} className="hidden md:flex absolute opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all duration-300 cursor-pointer left-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-10 shadow-2xl border border-neutral-700/80 hover:border-sky-400">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
       </button>
 
-      <button onClick={() => scroll('right')} className="absolute opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer right-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-20 shadow-2xl border border-neutral-700/80 hover:border-sky-400">
+      <button onClick={() => scroll('right')} className="hidden md:flex absolute opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all duration-300 cursor-pointer right-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-10 shadow-2xl border border-neutral-700/80 hover:border-sky-400">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6"/></svg>
       </button>
 

@@ -1,7 +1,7 @@
-import React, { useState, useRef } from 'react'; 
+import { useState, useRef, useEffect } from 'react'; 
 import { useNavigate } from 'react-router-dom';
 
-const ArtistSection = ({ artists, onArtistClick }) => {
+const ArtistSection = ({ artists, onArtistClick, hasMore = false, onLoadMore }) => {
   const scrollRef = useRef(null);
   const navigate = useNavigate();
   const [showAll, setShowAll] = useState(false);
@@ -17,6 +17,12 @@ const ArtistSection = ({ artists, onArtistClick }) => {
       scrollRef.current.scrollBy({ left: direction === 'left' ? -scrollAmount : scrollAmount, behavior: 'smooth' });
     }
   };
+
+  useEffect(() => {
+    if (showAll && hasMore && onLoadMore) {
+      onLoadMore();
+    }
+  }, [showAll, hasMore, onLoadMore]);
   
   if (!artists || artists.length === 0) return null;
 
@@ -29,8 +35,8 @@ const ArtistSection = ({ artists, onArtistClick }) => {
       onClick={() => handleArtistClick(artist)}
       className={`group/card p-2.5 md:p-4 rounded-xl md:rounded-2xl hover:bg-neutral-800/60 transition-all duration-300 cursor-pointer flex flex-col items-center border border-transparent hover:border-neutral-700/50 hover:shadow-2xl hover:shadow-black ${isGrid ? 'w-full' : 'shrink-0 w-[130px] md:w-[180px]'}`}
     >
-      <div className="w-full aspect-square rounded-full overflow-hidden mb-2 md:mb-4 shadow-xl shadow-black/40 transition-all duration-300 md:group-hover/card:-translate-y-2 md:group-hover/card:shadow-[#1ed760]/20 relative">
-        <img src={artist.imageUrl || "/default-avatar.png"} alt={artist.name} loading="lazy" className="w-full h-full object-cover transition-transform duration-500 group-hover/card:scale-105" />
+      <div className="w-full aspect-square rounded-full overflow-hidden mb-2 md:mb-4 shadow-xl shadow-black/40 transition-all duration-300 md:group-hover/card:-translate-y-2 md:group-hover/card:shadow-[#1ed760]/20 relative isolate">
+        <img src={artist.imageUrl || "/default-avatar.png"} alt={artist.name} loading="lazy" decoding="async" className="w-full h-full object-cover transition-transform duration-500 md:group-hover/card:scale-105" />
         <div className="absolute inset-0 bg-black/0 group-hover/card:bg-black/10 transition-colors duration-300"></div>
       </div>
       <h3 className="text-white text-sm md:text-base font-bold w-full text-center truncate group-hover/card:text-[#1ed760] transition-colors">{artist.name}</h3>
@@ -64,7 +70,7 @@ const ArtistSection = ({ artists, onArtistClick }) => {
       <div className="flex items-center justify-between mb-3 md:mb-6 pr-2">
         <h2 className="text-white text-lg md:text-2xl font-bold tracking-tight">Popular Artists</h2>
         
-        {visibleArtists.length > 5 && (
+        {(visibleArtists.length > 5 || hasMore) && (
           <button onClick={() => setShowAll(true)} className="group/btn flex items-center gap-2 px-4 py-2 rounded-full bg-neutral-900/60 hover:bg-neutral-800 transition-all duration-300 backdrop-blur-md border border-neutral-800 hover:border-neutral-600 cursor-pointer">
             <span className="text-xs font-bold text-neutral-300 group-hover/btn:text-white uppercase tracking-widest transition-colors">Show All</span>
             <svg className="w-4 h-4 text-neutral-400 group-hover/btn:text-white transition-transform duration-300 group-hover/btn:translate-x-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" /></svg>
@@ -76,8 +82,8 @@ const ArtistSection = ({ artists, onArtistClick }) => {
         {visibleArtists.slice(0, 5).map(artist => renderArtistCard(artist, false))}
       </div>
 
-      <button onClick={() => scroll('left')} className="absolute opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer left-4 top-[55%] -translate-y-1/2 bg-black/60 hover:bg-black/90 hover:scale-105 backdrop-blur-xl p-3 rounded-full text-white z-20 shadow-2xl border border-white/10"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
-      <button onClick={() => scroll('right')} className="absolute opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer right-4 top-[55%] -translate-y-1/2 bg-black/60 hover:bg-black/90 hover:scale-105 backdrop-blur-xl p-3 rounded-full text-white z-20 shadow-2xl border border-white/10"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>
+      <button onClick={() => scroll('left')} className="hidden md:flex absolute opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all duration-300 cursor-pointer left-4 top-[55%] -translate-y-1/2 bg-black/60 hover:bg-black/90 hover:scale-105 backdrop-blur-xl p-3 rounded-full text-white z-10 shadow-2xl border border-white/10"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <button onClick={() => scroll('right')} className="hidden md:flex absolute opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all duration-300 cursor-pointer right-4 top-[55%] -translate-y-1/2 bg-black/60 hover:bg-black/90 hover:scale-105 backdrop-blur-xl p-3 rounded-full text-white z-10 shadow-2xl border border-white/10"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>
     </div>
   );
 };

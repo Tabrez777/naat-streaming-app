@@ -1,59 +1,73 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import NaatsSection from './NaatsSection';
 import QawwalisSection from './QawwalisSection';
 import ArtistSection from './ArtistSection';
 import QuranTilawatSection from './QuranTilawatSection';
-import Footer from './Footer';
 import RecentlyPlayedSection from './RecentlyPlayedSection';
-import { db } from '../firebase'; 
-import { collection, getDocs, query, orderBy } from 'firebase/firestore';
-import { useNavigate } from 'react-router-dom';
 
-const Main = ({ onPlay, songs, setSongs, setSelectedArtist, onArtistClick, recentlyPlayed }) => { 
+const Footer = lazy(() => import('./Footer'));
+
+/**
+ * Defers mounting below-the-fold sections until they approach the viewport,
+ * keeping initial mobile render light and responsive.
+ */
+const LazySection = ({ children, minHeight = 200, immediate = false }) => {
+  const containerRef = useRef(null);
+  const [isVisible, setIsVisible] = useState(immediate);
+  const shouldRender = immediate || isVisible;
+
+  useEffect(() => {
+    if (shouldRender || !containerRef.current) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '220px 0px' }
+    );
+
+    observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, [shouldRender]);
+
+  if (shouldRender) {
+    return children;
+  }
+
+  return <div ref={containerRef} style={{ minHeight }} aria-hidden="true" />;
+};
+
+const Main = ({
+  onPlay,
+  songs = [],
+  artists = [],
+  onArtistClick,
+  recentlyPlayed = [],
+  isLoading = false,
+  hasMoreSongs = false,
+  onLoadMoreSongs,
+  hasMoreArtists = false,
+  onLoadMoreArtists,
+}) => {
   const [activeFilter, setActiveFilter] = useState('All');
-  const navigate = useNavigate();
-  const [loading, setLoading] = useState(true);
-  const [artists, setArtists] = useState([]);
-
-  const handleArtistClick = (artist) => {
-    if (setSelectedArtist) setSelectedArtist(artist);
-    navigate(`/artist/${artist.id}`);
-  };
 
   const naats = songs.filter(s => s.category?.toLowerCase() === 'naat' || !s.category);
   const qawwalis = songs.filter(s => s.category?.toLowerCase() === 'qawwali');
   const tilawats = songs.filter(s => s.category?.toLowerCase() === 'tilawat');
 
+  // If user filters to a specific tab and we still have unloaded songs, fetch the next page on demand
   useEffect(() => {
-    const fetchArtists = async () => {
-      const q = collection(db, "artists");
-      const snapshot = await getDocs(q);
-      const fetchedArtists = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-      setArtists(fetchedArtists);
-    };
-    fetchArtists();
-  }, []);
+    if (!hasMoreSongs || !onLoadMoreSongs) return;
+    if (activeFilter === 'Naats' && naats.length < 12) onLoadMoreSongs();
+    if (activeFilter === 'Qawwali' && qawwalis.length < 12) onLoadMoreSongs();
+    if (activeFilter === 'Tilawat' && tilawats.length < 12) onLoadMoreSongs();
+  }, [activeFilter, hasMoreSongs, onLoadMoreSongs, naats.length, qawwalis.length, tilawats.length]);
 
-  useEffect(() => {
-    const fetchSongs = async () => {
-      try {
-        const q = query(collection(db, "songs"), orderBy("createdAt", "desc"));
-        const querySnapshot = await getDocs(q);
-        const fetchedSongs = querySnapshot.docs.map(doc => ({
-          id: doc.id, ...doc.data()
-        }));
-        setSongs(fetchedSongs);
-        setLoading(false);
-      } catch (error) {
-        console.error("Error fetching songs: ", error);
-        setLoading(false);
-      }
-    };
-    fetchSongs();
-  }, [setSongs]);
-
-  // ✨ ADVANCED UI: SHIMMER SKELETON LOADING SCREEN!
-  if (loading) {
+  // ✨ ADVANCED UI: SHIMMER SKELETON LOADING SCREEN (shown only on initial load before songs arrive)
+  if (isLoading && songs.length === 0) {
     return (
       <div className="w-full min-h-screen px-4 md:px-6 py-8 flex flex-col gap-10 bg-gradient-to-b from-neutral-900 to-black animate-pulse">
         {/* Skeleton Filter Bar */}
@@ -98,10 +112,10 @@ const Main = ({ onPlay, songs, setSongs, setSelectedArtist, onArtistClick, recen
   };
 
   return (
-    <div className='w-full min-h-full pb-24 text-white bg-transparent transition-all duration-300'>
+    <div className='w-full min-h-full pb-24 text-white bg-transparent'>
       
-      {/* ✨ ADVANCED UI: ROYAL AMBIENT FILTER BAR */}
-      <div className="sticky top-0 z-20 bg-black/80 backdrop-blur-lg px-3 md:px-6 py-2.5 md:py-4 flex gap-2 md:gap-3 overflow-x-auto scrollbar-hide border-b border-white/10 shadow-lg">
+      {/* ✨ ADVANCED UI: ROYAL AMBIENT FILTER BAR (z-30 so cards/badges below always slide cleanly underneath) */}
+      <div className="sticky top-0 z-30 bg-black/90 backdrop-blur-lg px-3 md:px-6 py-2.5 md:py-4 flex gap-2 md:gap-3 overflow-x-auto scrollbar-hide border-b border-white/10 shadow-lg">
         {['All', 'Naats', 'Qawwali', 'Tilawat'].map((category) => (
           <button
             key={category}
@@ -120,23 +134,33 @@ const Main = ({ onPlay, songs, setSongs, setSelectedArtist, onArtistClick, recen
         )}
         
         {(activeFilter === 'All' || activeFilter === 'Naats') && naats.length > 0 && (
-          <NaatsSection onPlay={onPlay} songs={naats} />
+          <NaatsSection onPlay={onPlay} songs={naats} hasMore={hasMoreSongs} onLoadMore={onLoadMoreSongs} />
         )}
         
         {(activeFilter === 'All' || activeFilter === 'Qawwali') && qawwalis.length > 0 && (
-          <QawwalisSection onPlay={onPlay} songs={qawwalis} />
+          <LazySection immediate={activeFilter === 'Qawwali'} minHeight={230}>
+            <QawwalisSection onPlay={onPlay} songs={qawwalis} hasMore={hasMoreSongs} onLoadMore={onLoadMoreSongs} />
+          </LazySection>
         )}
         
         {(activeFilter === 'All' || activeFilter === 'Tilawat') && tilawats.length > 0 && (
-          <QuranTilawatSection onPlay={onPlay} songs={tilawats} />
+          <LazySection immediate={activeFilter === 'Tilawat'} minHeight={230}>
+            <QuranTilawatSection onPlay={onPlay} songs={tilawats} hasMore={hasMoreSongs} onLoadMore={onLoadMoreSongs} />
+          </LazySection>
         )}
         
         {activeFilter === 'All' && artists.length > 0 && (
-          <ArtistSection artists={artists} onArtistClick={onArtistClick} />
+          <LazySection minHeight={220}>
+            <ArtistSection artists={artists} onArtistClick={onArtistClick} hasMore={hasMoreArtists} onLoadMore={onLoadMoreArtists} />
+          </LazySection>
         )}
 
       </div>
-      <Footer/>
+      <LazySection minHeight={180}>
+        <Suspense fallback={null}>
+          <Footer />
+        </Suspense>
+      </LazySection>
     </div>
   );
 }; 

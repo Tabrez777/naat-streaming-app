@@ -147,7 +147,7 @@ const PlaylistView = ({ allPlaylists, onPlay, onUnlike }) => {
               className="flex items-center gap-4 p-3 rounded-md hover:bg-neutral-800 cursor-pointer transition-colors group"
             >
               <span className="text-neutral-500 w-4 text-right">{index + 1}</span>
-              <img src={song.coverUrl} alt="cover" className="w-10 h-10 rounded bg-neutral-700 object-cover" />
+              <img src={song.coverUrl} alt="cover" loading="lazy" decoding="async" className="w-10 h-10 rounded bg-neutral-700 object-cover" />
               <div className="flex flex-col flex-1">
                 <span className="font-semibold text-white group-hover:text-[#1ed760] transition-colors">{song.title}</span>
                 <div className='flex'>

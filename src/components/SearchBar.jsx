@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
-const SearchBar = ({ songs = [], onPlay }) => {
+const SearchBar = ({ songs = [], onPlay, onSearchFocus }) => {
   const [query, setQuery] = useState('');
   const [isOpen, setIsOpen] = useState(false);
   const searchRef = useRef(null);
@@ -15,16 +15,17 @@ const SearchBar = ({ songs = [], onPlay }) => {
     );
   });
 
-  // 2. Click-outside logic to close the dropdown
+  // 2. Tap/click-outside logic to close the dropdown
   useEffect(() => {
+    if (!isOpen) return;
     const handleClickOutside = (event) => {
       if (searchRef.current && !searchRef.current.contains(event.target)) {
         setIsOpen(false);
       }
     };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    document.addEventListener("pointerdown", handleClickOutside, true);
+    return () => document.removeEventListener("pointerdown", handleClickOutside, true);
+  }, [isOpen]);
 
   // 3. Play song and clear search
   const handlePlayResult = (song) => {
@@ -50,8 +51,12 @@ const SearchBar = ({ songs = [], onPlay }) => {
           onChange={(e) => {
             setQuery(e.target.value);
             setIsOpen(true);
+            if (onSearchFocus) onSearchFocus();
           }}
-          onFocus={() => query && setIsOpen(true)}
+          onFocus={() => {
+            if (onSearchFocus) onSearchFocus();
+            if (query) setIsOpen(true);
+          }}
           className="w-full bg-neutral-800/80 text-white text-sm rounded-full pl-10 pr-4 py-2.5 border border-neutral-700 focus:outline-none focus:border-white focus:bg-neutral-800 transition-all placeholder-neutral-400 hover:bg-neutral-700 hover:border-neutral-500"
         />
       </div>
@@ -77,7 +82,7 @@ const SearchBar = ({ songs = [], onPlay }) => {
                   className="flex items-center gap-3 p-3 hover:bg-neutral-800 cursor-pointer transition-colors group"
                 >
                   <div className="relative w-10 h-10 shrink-0">
-                    <img src={song.coverUrl} alt="cover" className="w-full h-full rounded object-cover shadow-sm" />
+                    <img src={song.coverUrl} alt="cover" loading="lazy" decoding="async" className="w-full h-full rounded object-cover shadow-sm" />
                     <div className="absolute inset-0 bg-black/40 rounded flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
                       <svg className="w-5 h-5 text-white ml-0.5" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
                     </div>

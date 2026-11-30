@@ -1,22 +1,41 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Routes, Route, useNavigate, Navigate } from 'react-router-dom';
+import { useState, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
+import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Main from './components/Main';
 import PlayBar from './components/PlayBar';
-import PlayPage from './components/PlayPage';
 import Sidebar from './components/Sidebar';
-import PlaylistView from './components/PlaylistView';
-import AdminDashboard from './components/AdminDashboard';
-import ArtistView from './components/ArtistView';
-import SettingsView from './components/SettingsView';
 import './index.css'; 
 
 import { db } from './firebase'; 
-import { doc, getDoc, updateDoc, collection, addDoc, getDocs, increment, query, orderBy, limit } from 'firebase/firestore';
-import { updatePassword } from 'firebase/auth';
+import { doc, getDoc, updateDoc, collection, addDoc, getDocs, increment, query, orderBy, limit, startAfter, where } from 'firebase/firestore';
+
+const PlayPage = lazy(() => import('./components/PlayPage'));
+const PlaylistView = lazy(() => import('./components/PlaylistView'));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
+const ArtistView = lazy(() => import('./components/ArtistView'));
+const SettingsView = lazy(() => import('./components/SettingsView'));
+
+const INITIAL_SONG_BATCH = 20;
+const SONG_PAGE_SIZE = 25;
+const INITIAL_ARTIST_BATCH = 10;
+const ARTIST_PAGE_SIZE = 15;
+
+const mergeUniqueById = (existing, incoming) => {
+  if (!incoming || incoming.length === 0) return existing;
+  const seen = new Set(existing.map((item) => item.id));
+  const additions = incoming.filter((item) => item?.id && !seen.has(item.id));
+  return additions.length > 0 ? [...existing, ...additions] : existing;
+};
+
+const RouteFallback = () => (
+  <div className="flex-1 min-h-[60vh] flex items-center justify-center text-neutral-400">
+    <div className="w-8 h-8 rounded-full border-2 border-[#1ed760] border-t-transparent animate-spin" />
+  </div>
+);
 
 function App() {
   const navigate = useNavigate();
+  const location = useLocation();
   
   // ✨ PRO UI: TOAST SNACKBAR STATE & MAGIC OVERRIDE
   const [toastMessage, setToastMessage] = useState(null);
@@ -44,7 +63,20 @@ function App() {
   const [artists, setArtists] = useState([]);
   
   const [loading, setLoading] = useState(true);
+  const [musicLoading, setMusicLoading] = useState(true);
   const [songs, setSongs] = useState([]);
+  const [hasMoreSongs, setHasMoreSongs] = useState(false);
+  const [hasMoreArtists, setHasMoreArtists] = useState(false);
+
+  const lastSongDocRef = useRef(null);
+  const hasMoreSongsRef = useRef(false);
+  const loadingSongsRef = useRef(false);
+  const allSongsLoadedRef = useRef(false);
+  const inFlightSongsPromiseRef = useRef(null);
+
+  const lastArtistDocRef = useRef(null);
+  const hasMoreArtistsRef = useRef(false);
+  const loadingArtistsRef = useRef(false);
   
   // --- AUDIO MASTER STATE ---
   const audioRef = useRef(null);
@@ -59,7 +91,6 @@ function App() {
     name: "Taffique",
     avatarUrl: "" 
   });
-  const [trendingSongs, setTrendingSongs] = useState([]);
 
   const [recentlyPlayed, setRecentlyPlayed] = useState(() => {
     const saved = localStorage.getItem('recentlyPlayed');
@@ -73,19 +104,54 @@ function App() {
   });
 
   const toggleRepeat = () => setIsRepeating(!isRepeating);
+  const isOverlayRoute = location.pathname === '/login' || location.pathname === '/signup' || location.pathname === '/account' || location.pathname === '/player';
 
   useEffect(() => {
-    const fetchArtists = async () => {
+    const fetchInitialArtists = async () => {
       try {
-        const snapshot = await getDocs(collection(db, "artists"));
-        const artistData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        const artistQuery = query(collection(db, "artists"), limit(INITIAL_ARTIST_BATCH));
+        const snapshot = await getDocs(artistQuery);
+        const artistData = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+        lastArtistDocRef.current = snapshot.docs[snapshot.docs.length - 1] || null;
+        const more = snapshot.docs.length === INITIAL_ARTIST_BATCH;
+        hasMoreArtistsRef.current = more;
+        setHasMoreArtists(more);
         setArtists(artistData);
       } catch (error) {
         console.error("Error fetching artists:", error);
       }
     };
-    fetchArtists();
+    fetchInitialArtists();
   }, []);
+
+  const loadMoreArtists = useCallback(async () => {
+    if (!hasMoreArtistsRef.current || loadingArtistsRef.current || !lastArtistDocRef.current) return;
+    loadingArtistsRef.current = true;
+    try {
+      const nextQuery = query(
+        collection(db, "artists"),
+        startAfter(lastArtistDocRef.current),
+        limit(ARTIST_PAGE_SIZE)
+      );
+      const snapshot = await getDocs(nextQuery);
+      const nextArtists = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+      lastArtistDocRef.current = snapshot.docs[snapshot.docs.length - 1] || lastArtistDocRef.current;
+      const more = snapshot.docs.length === ARTIST_PAGE_SIZE;
+      hasMoreArtistsRef.current = more;
+      setHasMoreArtists(more);
+      setArtists(prev => mergeUniqueById(prev, nextArtists));
+    } catch (error) {
+      console.error("Error loading more artists:", error);
+    } finally {
+      loadingArtistsRef.current = false;
+    }
+  }, []);
+
+  const ensureAllArtistsLoaded = useCallback(async () => {
+    while (hasMoreArtistsRef.current && lastArtistDocRef.current && !loadingArtistsRef.current) {
+      await loadMoreArtists();
+    }
+  }, [loadMoreArtists]);
 
   const handleAddNewSong = async (newSongData) => {
     try {
@@ -118,22 +184,129 @@ function App() {
   };
 
   useEffect(() => {
-    const fetchMusicData = async () => {
+    const fetchInitialMusicData = async () => {
       try {
-        const songsQuery = query(collection(db, "songs"), orderBy("createdAt", "desc"));
-        const allSnapshot = await getDocs(songsQuery);
-        const songsList = allSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setSongs(songsList);
+        const songsQuery = query(
+          collection(db, "songs"),
+          orderBy("createdAt", "desc"),
+          limit(INITIAL_SONG_BATCH)
+        );
+        const initialSnapshot = await getDocs(songsQuery);
+        let songsList = initialSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+        lastSongDocRef.current = initialSnapshot.docs[initialSnapshot.docs.length - 1] || null;
 
-        const trendingQuery = query(collection(db, "songs"), orderBy("playCount", "desc"), limit(10));
-        const trendingSnapshot = await getDocs(trendingQuery);
-        const trendingList = trendingSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setTrendingSongs(trendingList);
+        const hasMore = initialSnapshot.docs.length === INITIAL_SONG_BATCH;
+        hasMoreSongsRef.current = hasMore;
+        allSongsLoadedRef.current = !hasMore;
+        setHasMoreSongs(hasMore);
+
+        // If the newest batch doesn't contain enough preview tracks for a category,
+        // fetch a small preview slice for missing categories only (single-field index).
+        if (hasMore) {
+          const categoryChecks = ['qawwali', 'tilawat'].filter(
+            (cat) => songsList.filter(s => s.category?.toLowerCase() === cat).length < 4
+          );
+          if (categoryChecks.length > 0) {
+            const fallbackSnapshots = await Promise.all(
+              categoryChecks.map((cat) =>
+                getDocs(query(collection(db, "songs"), where("category", "==", cat), limit(7)))
+              )
+            );
+            for (const snap of fallbackSnapshots) {
+              const extra = snap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+              songsList = mergeUniqueById(songsList, extra);
+            }
+          }
+        }
+
+        setSongs(songsList);
       } catch (error) {
         console.error("Error fetching music data:", error);
+      } finally {
+        setMusicLoading(false);
       }
     };
-    fetchMusicData();
+    fetchInitialMusicData();
+  }, []);
+
+  const loadMoreSongs = useCallback(async () => {
+    if (!hasMoreSongsRef.current || !lastSongDocRef.current) return;
+    if (loadingSongsRef.current && inFlightSongsPromiseRef.current) {
+      return inFlightSongsPromiseRef.current;
+    }
+
+    loadingSongsRef.current = true;
+    const promise = (async () => {
+      try {
+        const nextQuery = query(
+          collection(db, "songs"),
+          orderBy("createdAt", "desc"),
+          startAfter(lastSongDocRef.current),
+          limit(SONG_PAGE_SIZE)
+        );
+        const nextSnapshot = await getDocs(nextQuery);
+        const nextSongs = nextSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+        lastSongDocRef.current = nextSnapshot.docs[nextSnapshot.docs.length - 1] || lastSongDocRef.current;
+        const more = nextSnapshot.docs.length === SONG_PAGE_SIZE;
+        hasMoreSongsRef.current = more;
+        if (!more) allSongsLoadedRef.current = true;
+        setHasMoreSongs(more);
+        setSongs(prev => mergeUniqueById(prev, nextSongs));
+      } catch (error) {
+        console.error("Error loading more songs:", error);
+      } finally {
+        loadingSongsRef.current = false;
+        inFlightSongsPromiseRef.current = null;
+      }
+    })();
+
+    inFlightSongsPromiseRef.current = promise;
+    return promise;
+  }, []);
+
+  const ensureAllSongsLoaded = useCallback(async () => {
+    if (inFlightSongsPromiseRef.current) {
+      await inFlightSongsPromiseRef.current;
+    }
+    if (allSongsLoadedRef.current || !hasMoreSongsRef.current || loadingSongsRef.current) return;
+
+    loadingSongsRef.current = true;
+    const promise = (async () => {
+      try {
+        let currentCursor = lastSongDocRef.current;
+        let more = hasMoreSongsRef.current;
+        const collected = [];
+
+        while (more && currentCursor) {
+          const batchQuery = query(
+            collection(db, "songs"),
+            orderBy("createdAt", "desc"),
+            startAfter(currentCursor),
+            limit(50)
+          );
+          const batchSnap = await getDocs(batchQuery);
+          batchSnap.docs.forEach(docSnap => collected.push({ id: docSnap.id, ...docSnap.data() }));
+          currentCursor = batchSnap.docs[batchSnap.docs.length - 1] || currentCursor;
+          more = batchSnap.docs.length === 50;
+        }
+
+        lastSongDocRef.current = currentCursor;
+        hasMoreSongsRef.current = false;
+        allSongsLoadedRef.current = true;
+        setHasMoreSongs(false);
+        if (collected.length > 0) {
+          setSongs(prev => mergeUniqueById(prev, collected));
+        }
+      } catch (error) {
+        console.error("Error loading full catalog:", error);
+      } finally {
+        loadingSongsRef.current = false;
+        inFlightSongsPromiseRef.current = null;
+      }
+    })();
+
+    inFlightSongsPromiseRef.current = promise;
+    return promise;
   }, []);
 
   useEffect(() => {
@@ -385,6 +558,7 @@ function App() {
       <audio 
         ref={audioRef} 
         src={currentNaat?.audioUrl} 
+        preload="metadata"
         loop={isRepeating}
         onEnded={() => !isRepeating && playNext()}
         onTimeUpdate={() => setCurrentTime(audioRef.current?.currentTime || 0)}
@@ -413,20 +587,21 @@ function App() {
         onLogin={handleLogin}
         onLogout={handleLogout}
         userProfile={userProfile}
-        toggleSidebar={() => setIsSidebarOpen(!isSidebarOpen)}
+        toggleSidebar={() => setIsSidebarOpen(prev => !prev)}
         closeSidebar={() => setIsSidebarOpen(false)}
-         onAdminClick={() => { 
+        onAdminClick={() => { 
           setShowAdmin(true); 
           navigate('/admin'); 
         }} 
         songs={songs}
         onPlay={(naat) => setCurrentNaat(naat)}
+        onSearchFocus={ensureAllSongsLoaded}
       />
 
       {/* MAIN CONTENT AREA */}
       <div className='flex flex-1 w-full overflow-hidden relative'>
         <Sidebar 
-          isOpen={isSidebarOpen}
+          isOpen={isSidebarOpen && !isOverlayRoute}
           onClose={() => setIsSidebarOpen(false)}
           playlists={playlists}
           setPlaylists={setPlaylists}
@@ -437,53 +612,84 @@ function App() {
         />
         
         <div className="flex-1 overflow-y-auto overflow-x-hidden relative scroll-smooth bg-gradient-to-b from-neutral-900 to-black">
-          <Routes>
-            <Route path="/" element={
-              <Main 
-                onPlay={(naat) => { setCurrentNaat(naat); navigate('/player'); }}
-                songs={songs}
-                setSongs={setSongs}
-                artists={artists} 
-                onArtistClick={(artist) => {
-                  setSelectedArtist(artist)
-                  navigate(`/artist/${artist.id}`)    
-                }}
-                recentlyPlayed={recentlyPlayed}
-                trendingSongs={trendingSongs}
-              />
-            } />
-              
-            <Route path="/player" element={
-              <div className="fixed inset-0 z-[1000] bg-black">
-                <PlayPage 
-                  naat={currentNaat} 
-                  playPrevious={playPrevious}
-                  playNext={playNext}
-                  onClose={() => navigate('/')} 
-                  userPlaylists={playlists}
-                  handleLikeNaat={handleLikeNaat}
-                  handleUnlikeNaat={handleUnlikeNaat}
-                  onSaveToPlaylist={(playlistName) => handleSaveToPlaylist(playlistName, currentNaat)}
-                  {...audioProps} 
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={
+                <Main 
+                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
+                  songs={songs}
+                  artists={artists} 
+                  onArtistClick={(artist) => {
+                    setSelectedArtist(artist);
+                    navigate(`/artist/${artist.id}`);
+                  }}
+                  recentlyPlayed={recentlyPlayed}
+                  isLoading={musicLoading}
+                  hasMoreSongs={hasMoreSongs}
+                  onLoadMoreSongs={loadMoreSongs}
+                  hasMoreArtists={hasMoreArtists}
+                  onLoadMoreArtists={loadMoreArtists}
                 />
-              </div>
-            } />
+              } />
+                
+              <Route path="/player" element={
+                <div className="fixed inset-0 z-[1000] bg-black">
+                  <PlayPage 
+                    naat={currentNaat} 
+                    playPrevious={playPrevious}
+                    playNext={playNext}
+                    onClose={() => navigate('/')} 
+                    userPlaylists={playlists}
+                    handleLikeNaat={handleLikeNaat}
+                    handleUnlikeNaat={handleUnlikeNaat}
+                    onSaveToPlaylist={(playlistName) => handleSaveToPlaylist(playlistName, currentNaat)}
+                    {...audioProps} 
+                  />
+                </div>
+              } />
 
-            <Route path="/settings" element={<SettingsView userProfile={userProfile} onUpdateProfile={setUserProfile} onLogout={handleLogout} />} />
-            <Route path="/playlist/:id" element={<PlaylistView allPlaylists={playlists} onPlay={(naat) => setCurrentNaat(naat)} onUnlike={handleUnlikeNaat} />} />
-            <Route path="/artist/:id" element={<ArtistView artists={artists} songs={songs} onPlay={(naat) => setCurrentNaat(naat)} onBack={() => navigate('/')} />} />
-             <Route path="/admin" element={(user?.email === "mdtaffique@gmail.com" || showAdmin) ? <AdminDashboard onAddSong={handleAddNewSong} onBack={() => { setShowAdmin(false); navigate('/'); }} /> : <div className="p-10">Access Denied</div>} />
+              <Route path="/settings" element={<SettingsView userProfile={userProfile} onUpdateProfile={setUserProfile} onLogout={handleLogout} />} />
+              <Route path="/playlist/:id" element={<PlaylistView allPlaylists={playlists} onPlay={(naat) => setCurrentNaat(naat)} onUnlike={handleUnlikeNaat} />} />
+              <Route path="/artist/:id" element={<ArtistView artists={artists} songs={songs} onPlay={(naat) => setCurrentNaat(naat)} onBack={() => navigate('/')} ensureAllSongsLoaded={ensureAllSongsLoaded} ensureAllArtistsLoaded={ensureAllArtistsLoaded} />} />
+              <Route path="/admin" element={(user?.email === "mdtaffique@gmail.com" || showAdmin) ? <AdminDashboard onAddSong={handleAddNewSong} onBack={() => { setShowAdmin(false); navigate('/'); }} /> : <div className="p-10">Access Denied</div>} />
 
-            <Route path="/login" element={<Main onPlay={(naat) => { setCurrentNaat(naat); navigate('/player'); }} songs={songs} setSongs={setSongs} artists={artists} onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }} recentlyPlayed={recentlyPlayed} trendingSongs={trendingSongs} />} />
-            <Route path="/signup" element={<Main onPlay={(naat) => { setCurrentNaat(naat); navigate('/player'); }} songs={songs} setSongs={setSongs} artists={artists} onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }} recentlyPlayed={recentlyPlayed} trendingSongs={trendingSongs} />} />
-          </Routes>
+              <Route path="/login" element={
+                <Main 
+                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }} 
+                  songs={songs} 
+                  artists={artists} 
+                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }} 
+                  recentlyPlayed={recentlyPlayed}
+                  isLoading={musicLoading}
+                  hasMoreSongs={hasMoreSongs}
+                  onLoadMoreSongs={loadMoreSongs}
+                  hasMoreArtists={hasMoreArtists}
+                  onLoadMoreArtists={loadMoreArtists}
+                />
+              } />
+              <Route path="/signup" element={
+                <Main 
+                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }} 
+                  songs={songs} 
+                  artists={artists} 
+                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }} 
+                  recentlyPlayed={recentlyPlayed}
+                  isLoading={musicLoading}
+                  hasMoreSongs={hasMoreSongs}
+                  onLoadMoreSongs={loadMoreSongs}
+                  hasMoreArtists={hasMoreArtists}
+                  onLoadMoreArtists={loadMoreArtists}
+                />
+              } />
+            </Routes>
+          </Suspense>
         </div>
       </div>
 
       {/* BOTTOM PLAY BAR */}
       <PlayBar 
         naat={currentNaat} 
-        isVisible={currentNaat !== null && window.location.pathname !== '/player'} 
+        isVisible={currentNaat !== null && location.pathname !== '/player'} 
         onExpand={() => navigate('/player')} 
         playNext={playNext}
         playPrevious={playPrevious}

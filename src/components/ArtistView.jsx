@@ -1,13 +1,18 @@
-import React,{useEffect} from 'react';
+import { useEffect } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useNavigate, useParams } from 'react-router-dom';
 
-const ArtistView = ({ artists = [], songs = [], onPlay, onBack }) => {
+const ArtistView = ({ artists = [], songs = [], onPlay, onBack, ensureAllSongsLoaded, ensureAllArtistsLoaded }) => {
   const navigate = useNavigate();
-const {id} = useParams();
-const artist = artists.find(a => a.id === id);
+  const { id } = useParams();
+  const artist = artists.find(a => a.id === id);
 
-const handleBack = () => {
+  useEffect(() => {
+    if (ensureAllSongsLoaded) ensureAllSongsLoaded();
+    if (!artist && ensureAllArtistsLoaded) ensureAllArtistsLoaded();
+  }, [artist, ensureAllSongsLoaded, ensureAllArtistsLoaded]);
+
+  const handleBack = () => {
     if (onBack) {
       onBack();
     } else {
@@ -56,7 +61,7 @@ const handleBack = () => {
       
       {/* Back Button (Made fixed relative to container so it doesn't move) */}
       <button 
-        onClick={onBack}
+        onClick={handleBack}
         className="absolute top-6 left-4 sm:left-6 cursor-pointer bg-black/50 p-2 rounded-full hover:scale-110 transition-all text-white z-10"
       >
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
@@ -145,7 +150,7 @@ const handleBack = () => {
                 <svg className="w-4 h-4 sm:w-5 sm:h-5 mx-auto" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
               </div>
 
-              <img src={song.coverUrl} alt={song.title} className="w-10 h-10 sm:w-12 sm:h-12 rounded object-cover" />
+              <img src={song.coverUrl} alt={song.title} loading="lazy" decoding="async" className="w-10 h-10 sm:w-12 sm:h-12 rounded object-cover" />
               
               <div className="flex flex-col flex-1 overflow-hidden">
                 <span className="text-white font-medium text-sm sm:text-base truncate">{song.title}</span>

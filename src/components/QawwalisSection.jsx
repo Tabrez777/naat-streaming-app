@@ -1,8 +1,17 @@
-import React, { useRef, useState, useEffect } from 'react';
+import { useRef } from 'react';
+import { useShowAllPagination } from '../hooks/useShowAllPagination';
 
-const OtherSongsSection = ({ onPlay, songs = [] }) => {
+const OtherSongsSection = ({ onPlay, songs = [], hasMore = false, onLoadMore }) => {
   const scrollRef = useRef(null);
-  const [showAll, setShowAll] = useState(false);
+  const qawwalis = songs.filter(song => song.category?.toLowerCase() === 'qawwali');
+  const {
+    showAll,
+    setShowAll,
+    visibleCount,
+    loadMoreRef,
+    loadMore,
+    canShowMore,
+  } = useShowAllPagination({ itemCount: qawwalis.length, hasMore, onLoadMore });
 
   const scroll = (direction) => {
     if (scrollRef.current) {
@@ -10,17 +19,6 @@ const OtherSongsSection = ({ onPlay, songs = [] }) => {
       scrollRef.current.scrollBy({ left: direction === 'left' ? -scrollAmount : scrollAmount, behavior: 'smooth' });
     }
   };
-
-  useEffect(() => {
-    if (showAll) {
-      const mainContainer = document.querySelector('.flex-1.overflow-y-auto');
-      if (mainContainer) {
-        mainContainer.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    }
-  }, [showAll]);
-
-  const qawwalis = songs.filter(song => song.category === 'qawwali');
 
   if (qawwalis.length === 0) return null;
 
@@ -33,14 +31,13 @@ const OtherSongsSection = ({ onPlay, songs = [] }) => {
         isGrid ? 'w-full' : 'min-w-[140px] w-[140px] md:min-w-[200px] md:w-[200px]'
       }`}
     >
-      <div className="relative aspect-square mb-2 md:mb-4 rounded-lg md:rounded-xl overflow-hidden shadow-md bg-neutral-800">
-        
-        {/* ✨ PRO UI: FLOATING MYSTIC VIOLET CATEGORY PILL */}
-        <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-20 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-purple-400 border border-purple-500/40 shadow-md">
+      <div className="relative isolate aspect-square mb-2 md:mb-4 rounded-lg md:rounded-xl overflow-hidden shadow-md bg-neutral-800">
+        {/* ✨ PRO UI: FLOATING MYSTIC VIOLET CATEGORY PILL (z-10 inside isolate) */}
+        <div className="absolute top-1.5 left-1.5 md:top-2.5 md:left-2.5 z-10 px-1.5 md:px-2.5 py-0.5 rounded-full text-[8px] md:text-[10px] font-extrabold tracking-wider uppercase bg-black/80 text-purple-400 border border-purple-500/40 shadow-md pointer-events-none">
           QAWWALI
         </div>
 
-        <img src={song.coverUrl} alt={song.title} loading="lazy" className="w-full h-full object-cover transition-transform duration-500 group-hover/card:scale-105" />
+        <img src={song.coverUrl} alt={song.title} loading="lazy" decoding="async" className="w-full h-full object-cover transition-transform duration-500 md:group-hover/card:scale-105" />
         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity duration-300"></div>
         
         <div className="absolute bottom-1.5 right-1.5 md:bottom-2 md:right-2 translate-y-6 opacity-0 group-hover/card:translate-y-0 group-hover/card:opacity-100 transition-all duration-300 ease-out z-10">
@@ -56,6 +53,8 @@ const OtherSongsSection = ({ onPlay, songs = [] }) => {
 
   // 🚀 1. THE "SEPARATE PAGE" (FULL PAGE GRID OVERLAY)
   if (showAll) {
+    const displayedSongs = qawwalis.slice(0, visibleCount);
+
     return (
       <div className="absolute top-0 left-0 w-full min-h-full z-[100] bg-[#121212] pb-32 animate-fade-in">
         <div className="sticky top-0 z-[110] bg-[#121212]/95 backdrop-blur-xl px-4 md:px-8 py-4 md:py-6 flex items-center gap-3 md:gap-6 border-b border-white/10 shadow-2xl">
@@ -69,8 +68,19 @@ const OtherSongsSection = ({ onPlay, songs = [] }) => {
         </div>
         
         <div className="p-3 md:p-8 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-6 relative z-[105]">
-          {qawwalis.map(song => renderCard(song, true))}
+          {displayedSongs.map(song => renderCard(song, true))}
         </div>
+
+        {canShowMore && (
+          <div ref={loadMoreRef} className="flex justify-center py-6 relative z-[105]">
+            <button
+              onClick={loadMore}
+              className="px-6 py-2.5 rounded-full bg-neutral-800 hover:bg-neutral-700 text-xs font-bold uppercase tracking-wider text-white border border-neutral-700 cursor-pointer transition-colors"
+            >
+              Load More
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -84,7 +94,7 @@ const OtherSongsSection = ({ onPlay, songs = [] }) => {
           Qawwalis
         </h2>
         
-        {qawwalis.length > 7 && (
+        {(qawwalis.length > 7 || hasMore) && (
           <button onClick={() => setShowAll(true)} className="group/btn flex items-center gap-2 px-4 py-2 rounded-full bg-neutral-900/80 hover:bg-neutral-800 transition-all duration-300 backdrop-blur-md border border-neutral-800 hover:border-purple-500/40 cursor-pointer shadow-lg hover:shadow-[0_0_15px_rgba(168,85,247,0.2)]">
             <span className="text-xs font-bold text-neutral-300 group-hover/btn:text-white uppercase tracking-widest transition-colors">Show All</span>
             <svg className="w-4 h-4 text-neutral-400 group-hover/btn:text-purple-400 transition-all duration-300 group-hover/btn:translate-x-1" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" /></svg>
@@ -96,8 +106,8 @@ const OtherSongsSection = ({ onPlay, songs = [] }) => {
         {qawwalis.slice(0, 7).map(song => renderCard(song, false))}
       </div>
 
-      <button onClick={() => scroll('left')} className="absolute opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer left-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-20 shadow-2xl border border-neutral-700/80 hover:border-purple-500"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
-      <button onClick={() => scroll('right')} className="absolute opacity-0 group-hover:opacity-100 transition-all duration-300 cursor-pointer right-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-20 shadow-2xl border border-neutral-700/80 hover:border-purple-500"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>
+      <button onClick={() => scroll('left')} className="hidden md:flex absolute opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all duration-300 cursor-pointer left-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-10 shadow-2xl border border-neutral-700/80 hover:border-purple-500"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <button onClick={() => scroll('right')} className="hidden md:flex absolute opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-all duration-300 cursor-pointer right-2 top-[55%] -translate-y-1/2 bg-black/80 hover:bg-black hover:scale-110 backdrop-blur-xl p-3 rounded-full text-white z-10 shadow-2xl border border-neutral-700/80 hover:border-purple-500"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6"/></svg></button>
     </div>
   );
 };

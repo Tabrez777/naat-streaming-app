@@ -1,6 +1,3 @@
-import React from 'react';
-import AdminDashboard from './AdminDashboard';
-
 const Account = ({ user, onClose, onLogout, onAdminClick }) => {
   const isAdmin = user && user.email === "mdtaffique@gmail.com";
   
