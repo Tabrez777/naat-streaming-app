@@ -1,6 +1,3 @@
-import React from 'react';
-
-// Catch the props passed down from Navbar
 const ProfileLoginButton = ({ user, onLoginClick, onLogout }) => {
   
   return (

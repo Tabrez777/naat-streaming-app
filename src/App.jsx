@@ -1,12 +1,14 @@
 import { useState, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
+import { Helmet } from 'react-helmet-async';
+import { signOut } from 'firebase/auth';
 import Navbar from './components/Navbar';
 import Main from './components/Main';
 import PlayBar from './components/PlayBar';
 import Sidebar from './components/Sidebar';
-import './index.css'; 
+import './index.css';
 
-import { db } from './firebase'; 
+import { auth, db } from './firebase';
 import { doc, getDoc, updateDoc, collection, addDoc, getDocs, increment, query, orderBy, limit, startAfter, where } from 'firebase/firestore';
 
 const PlayPage = lazy(() => import('./components/PlayPage'));
@@ -27,8 +29,67 @@ const mergeUniqueById = (existing, incoming) => {
   return additions.length > 0 ? [...existing, ...additions] : existing;
 };
 
+const sanitizeSongForHistory = (song) => {
+  if (!song || !song.id || !song.coverUrl) return null;
+  return {
+    id: song.id,
+    title: song.title || '',
+    artist: song.artist || '',
+    coverUrl: song.coverUrl || '',
+    audioUrl: song.audioUrl || '',
+    category: song.category || '',
+    duration: song.duration || 0,
+  };
+};
+
+const sanitizeHistoryList = (items) => {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const clean = [];
+  for (const item of items) {
+    const sanitized = sanitizeSongForHistory(item);
+    if (sanitized && !seen.has(sanitized.id)) {
+      seen.add(sanitized.id);
+      clean.push(sanitized);
+    }
+  }
+  return clean.slice(0, 15);
+};
+
+const getUserHistoryKey = (uid) => (uid ? `recentlyPlayed_${uid}` : null);
+
+const loadUserHistory = (userData) => {
+  if (!userData?.uid) return [];
+  if (Array.isArray(userData.recentlyPlayed) && userData.recentlyPlayed.length > 0) {
+    const clean = sanitizeHistoryList(userData.recentlyPlayed);
+    try {
+      localStorage.setItem(getUserHistoryKey(userData.uid), JSON.stringify(clean));
+    } catch {
+      // Ignore storage failures
+    }
+    return clean;
+  }
+
+  try {
+    const perUserSaved = localStorage.getItem(getUserHistoryKey(userData.uid));
+    if (perUserSaved) {
+      return sanitizeHistoryList(JSON.parse(perUserSaved));
+    }
+    const legacySaved = localStorage.getItem('recentlyPlayed');
+    if (legacySaved) {
+      const migrated = sanitizeHistoryList(JSON.parse(legacySaved));
+      localStorage.setItem(getUserHistoryKey(userData.uid), JSON.stringify(migrated));
+      localStorage.removeItem('recentlyPlayed');
+      return migrated;
+    }
+  } catch {
+    return [];
+  }
+  return [];
+};
+
 const RouteFallback = () => (
-  <div className="flex-1 min-h-[60vh] flex items-center justify-center text-neutral-400">
+  <div className="flex-1 min-h-[60vh] flex items-center justify-center text-[var(--text-secondary)]">
     <div className="w-8 h-8 rounded-full border-2 border-[#1ed760] border-t-transparent animate-spin" />
   </div>
 );
@@ -36,12 +97,11 @@ const RouteFallback = () => (
 function App() {
   const navigate = useNavigate();
   const location = useLocation();
-  
+
   // ✨ PRO UI: TOAST SNACKBAR STATE & MAGIC OVERRIDE
   const [toastMessage, setToastMessage] = useState(null);
 
   useEffect(() => {
-    // Override default boring browser popup alerts with our futuristic Frosted Toast Snackbar!
     window.alert = (msg) => {
       setToastMessage(msg);
       setTimeout(() => {
@@ -53,15 +113,15 @@ function App() {
   // --- CORE APP STATE ---
   const [playlists, setPlaylists] = useState([]);
   const [currentNaat, setCurrentNaat] = useState(null);
-  
+
   const [selectedPlaylist, setSelectedPlaylist] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [user, setUser] = useState(null);
-  const [activeTab, setActiveTab] = useState('Home');
-  const [showAdmin, setShowAdmin] = useState(false);
   const [selectedArtist, setSelectedArtist] = useState(null);
   const [artists, setArtists] = useState([]);
-  
+
+  const activeTab = location.pathname.startsWith('/settings') ? 'Settings' : (location.pathname === '/' ? 'Home' : '');
+
   const [loading, setLoading] = useState(true);
   const [musicLoading, setMusicLoading] = useState(true);
   const [songs, setSongs] = useState([]);
@@ -77,7 +137,7 @@ function App() {
   const lastArtistDocRef = useRef(null);
   const hasMoreArtistsRef = useRef(false);
   const loadingArtistsRef = useRef(false);
-  
+
   // --- AUDIO MASTER STATE ---
   const audioRef = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -88,20 +148,23 @@ function App() {
   const [isRepeating, setIsRepeating] = useState(false);
   const previousVolume = useRef(1);
   const [userProfile, setUserProfile] = useState({
-    name: "Taffique",
-    avatarUrl: "" 
+    name: "",
+    avatarUrl: ""
   });
 
-  const [recentlyPlayed, setRecentlyPlayed] = useState(() => {
-    const saved = localStorage.getItem('recentlyPlayed');
-    if (saved) {
-      const parsedData = JSON.parse(saved);
-      const cleanData = parsedData.filter(song => song !== null && song.id && song.coverUrl);
-      localStorage.setItem('recentlyPlayed', JSON.stringify(cleanData));
-      return cleanData;
-    }
-    return [];
-  });
+  // Listening history stays empty unless a logged-in user is authenticated
+  const [recentlyPlayed, setRecentlyPlayed] = useState([]);
+  const userRef = useRef(null);
+  const recentlyPlayedRef = useRef([]);
+  const lastRecordedNaatRef = useRef(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    recentlyPlayedRef.current = recentlyPlayed;
+  }, [recentlyPlayed]);
 
   const toggleRepeat = () => setIsRepeating(!isRepeating);
   const isOverlayRoute = location.pathname === '/login' || location.pathname === '/signup' || location.pathname === '/account' || location.pathname === '/player';
@@ -156,8 +219,8 @@ function App() {
   const handleAddNewSong = async (newSongData) => {
     try {
       const isDuplicate = songs.some(
-        (song) => 
-          song.title?.trim().toLowerCase() === newSongData.title?.trim().toLowerCase() && 
+        (song) =>
+          song.title?.trim().toLowerCase() === newSongData.title?.trim().toLowerCase() &&
           song.category === newSongData.category
       );
 
@@ -166,16 +229,15 @@ function App() {
         return;
       }
 
-      const songsCollectionRef = collection(db, "songs"); 
+      const songsCollectionRef = collection(db, "songs");
       const docRef = await addDoc(songsCollectionRef, {
         ...newSongData,
         playCount: 0,
         createdAt: new Date(),
       });
-      
+
       const newSong = { id: docRef.id, ...newSongData };
-      setSongs((prevSongs) => [newSong, ...prevSongs]); 
-      setShowAdmin(false);
+      setSongs((prevSongs) => [newSong, ...prevSongs]);
       alert("Track uploaded successfully! 🎵");
     } catch (error) {
       console.error("Error adding track: ", error);
@@ -203,9 +265,12 @@ function App() {
         // If the newest batch doesn't contain enough preview tracks for a category,
         // fetch a small preview slice for missing categories only (single-field index).
         if (hasMore) {
-          const categoryChecks = ['qawwali', 'tilawat'].filter(
-            (cat) => songsList.filter(s => s.category?.toLowerCase() === cat).length < 4
-          );
+          const categoryChecks = ['naat', 'qawwali', 'tilawat'].filter((cat) => {
+            if (cat === 'naat') {
+              return songsList.filter(s => s.category?.toLowerCase() === 'naat' || !s.category).length < 4;
+            }
+            return songsList.filter(s => s.category?.toLowerCase() === cat).length < 4;
+          });
           if (categoryChecks.length > 0) {
             const fallbackSnapshots = await Promise.all(
               categoryChecks.map((cat) =>
@@ -319,23 +384,37 @@ function App() {
         } catch (error) {
           console.error("Failed to update play count:", error);
         }
-      }, 30000); 
+      }, 30000);
     }
     return () => clearTimeout(playTimer);
   }, [currentNaat, isPlaying]);
 
   useEffect(() => {
     const checkPersistentSession = async () => {
-      const savedUserId = localStorage.getItem('userId');
+      let savedUserId;
+      try {
+        savedUserId = localStorage.getItem('userId');
+      } catch {
+        savedUserId = null;
+      }
+
       if (savedUserId) {
         try {
           const docRef = doc(db, "users", savedUserId);
           const docSnap = await getDoc(docRef);
-          
+
           if (docSnap.exists()) {
             const userData = docSnap.data();
+            userRef.current = userData;
             setUser(userData);
             setPlaylists(userData.playlists || []);
+            setUserProfile(prev => ({
+              name: prev.name || userData.username || userData.email?.split('@')[0] || '',
+              avatarUrl: prev.avatarUrl || '',
+            }));
+            const restoredHistory = loadUserHistory(userData);
+            recentlyPlayedRef.current = restoredHistory;
+            setRecentlyPlayed(restoredHistory);
           } else {
             localStorage.removeItem('userId');
           }
@@ -351,12 +430,31 @@ function App() {
 
   useEffect(() => {
     if (currentNaat && audioRef.current) {
-      setRecentlyPlayed(prev => {
-        const filtered = prev.filter(song => song.id !== currentNaat.id);
-        const updated = [currentNaat, ...filtered].slice(0, 15);
-        localStorage.setItem('recentlyPlayed', JSON.stringify(updated));
-        return updated;
-      });
+      // Only persist listening history when user is logged in
+      const activeUser = userRef.current;
+      if (activeUser?.uid && lastRecordedNaatRef.current !== currentNaat) {
+        lastRecordedNaatRef.current = currentNaat;
+        const cleanTrack = sanitizeSongForHistory(currentNaat);
+        if (cleanTrack) {
+          const filtered = recentlyPlayedRef.current.filter(song => song.id !== cleanTrack.id);
+          const updated = [cleanTrack, ...filtered].slice(0, 15);
+          recentlyPlayedRef.current = updated;
+          setRecentlyPlayed(updated);
+
+          try {
+            const storageKey = getUserHistoryKey(activeUser.uid);
+            if (storageKey) {
+              localStorage.setItem(storageKey, JSON.stringify(updated));
+            }
+          } catch {
+            // Ignore storage failures
+          }
+
+          updateDoc(doc(db, "users", activeUser.uid), { recentlyPlayed: updated }).catch((err) => {
+            console.error("Failed to sync listening history:", err);
+          });
+        }
+      }
 
       const playPromise = audioRef.current.play();
       if (playPromise !== undefined) {
@@ -372,13 +470,12 @@ function App() {
     }
   }, [currentNaat]);
 
+  // Redirect unauthenticated users away from account-only page without blocking the rest of the website
   useEffect(() => {
-    if (!loading && !user) {
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        navigate('/login', { replace: true }); 
-      }
+    if (!loading && !user && location.pathname === '/account') {
+      navigate('/login', { replace: true });
     }
-  }, [user, loading, navigate]);
+  }, [user, loading, location.pathname, navigate]);
 
   const togglePlay = () => {
     if (isPlaying) {
@@ -415,38 +512,70 @@ function App() {
   };
 
   const audioProps = {
-    isPlaying, togglePlay, 
-    currentTime, duration, handleSeek, 
+    isPlaying, togglePlay,
+    currentTime, duration, handleSeek,
     volume, isMuted, handleVolumeChange, toggleMute, toggleRepeat, isRepeating
   };
 
   const handleLogin = (userData) => {
+    userRef.current = userData;
     setUser(userData);
     setPlaylists(userData.playlists || []);
+    setUserProfile({
+      name: userData.username || userData.email?.split('@')[0] || '',
+      avatarUrl: '',
+    });
+    const restoredHistory = loadUserHistory(userData);
+    recentlyPlayedRef.current = restoredHistory;
+    setRecentlyPlayed(restoredHistory);
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('userId');
+    try {
+      localStorage.removeItem('userId');
+      localStorage.removeItem('recentlyPlayed');
+    } catch {
+      // Ignore storage failures
+    }
+    signOut(auth).catch(() => {});
+    userRef.current = null;
+    lastRecordedNaatRef.current = null;
+    recentlyPlayedRef.current = [];
     setUser(null);
     setPlaylists([]);
     setSelectedPlaylist(null);
+    setRecentlyPlayed([]);
+    setUserProfile({ name: '', avatarUrl: '' });
   };
 
   const handleSaveToPlaylist = async (playlistName, track) => {
+    if (!user) return alert("Please login to save tracks to playlists!");
     if (!track) return alert("Please select and play a track before adding it to a playlist!");
 
-    const updatedPlaylists = playlists.map(p => {
-      if (p.name === playlistName) {
-        const currentSongs = p.songs || [];
-        if (currentSongs.some(s => s.title === track.title)) {
-          alert("This track is already in the playlist!");
-          return p;
-        }
-        const updatedSongs = [...currentSongs, track];
-        return { ...p, songs: updatedSongs, trackCount: updatedSongs.length };
+    const existingPlaylist = playlists.find(p => p.name === playlistName);
+    let updatedPlaylists;
+
+    if (!existingPlaylist) {
+      const newPlaylist = {
+        id: Date.now(),
+        name: playlistName,
+        songs: [track],
+        trackCount: 1,
+      };
+      updatedPlaylists = [newPlaylist, ...playlists];
+    } else {
+      if ((existingPlaylist.songs || []).some(s => s.title === track.title)) {
+        alert("This track is already in the playlist!");
+        return;
       }
-      return p;
-    });
+      updatedPlaylists = playlists.map(p => {
+        if (p.name === playlistName) {
+          const updatedSongs = [...(p.songs || []), track];
+          return { ...p, songs: updatedSongs, trackCount: updatedSongs.length };
+        }
+        return p;
+      });
+    }
 
     setPlaylists(updatedPlaylists);
     alert(`Added to ${playlistName}! 🎵`);
@@ -477,7 +606,7 @@ function App() {
 
   const playNext = () => {
     if (!currentNaat) return;
-    const queue = getActiveQueue(); 
+    const queue = getActiveQueue();
     if (queue.length === 0) return;
     const currentIndex = queue.findIndex(s => s.id === currentNaat.id);
     const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % queue.length;
@@ -486,7 +615,7 @@ function App() {
 
   const playPrevious = () => {
     if (!currentNaat) return;
-    const queue = getActiveQueue(); 
+    const queue = getActiveQueue();
     if (queue.length === 0) return;
     const currentIndex = queue.findIndex(s => s.id === currentNaat.id);
     const previousIndex = currentIndex === -1 ? 0 : (currentIndex - 1 + queue.length) % queue.length;
@@ -494,21 +623,24 @@ function App() {
   };
 
   const handleLikeNaat = async (naat) => {
-    if(!user) return alert("Please login to like tracks!");
+    if (!user) return alert("Please login to like tracks!");
 
     let likedPlaylist = playlists.find(p => p.name === "Liked Music");
     let updatedPlaylists;
-    
-    if(!likedPlaylist){
-      likedPlaylist = {id: Date.now(), name:"Liked Music", songs: [naat], trackCount:1};
+
+    if (!likedPlaylist) {
+      likedPlaylist = { id: Date.now(), name: "Liked Music", songs: [naat], trackCount: 1 };
       updatedPlaylists = [...playlists, likedPlaylist];
     } else {
-      if (likedPlaylist.songs.some(s => s.id === naat.id)) return; 
-      likedPlaylist.songs = [...likedPlaylist.songs, naat];
-      likedPlaylist.trackCount = likedPlaylist.songs.length;
+      if (likedPlaylist.songs.some(s => s.id === naat.id)) return;
+      likedPlaylist = {
+        ...likedPlaylist,
+        songs: [...likedPlaylist.songs, naat],
+        trackCount: likedPlaylist.songs.length + 1,
+      };
       updatedPlaylists = playlists.map(p => p.name === "Liked Music" ? likedPlaylist : p);
     }
-    
+
     setPlaylists(updatedPlaylists);
     alert("Added to your Liked Music! ❤️");
     const userDocRef = doc(db, "users", user.uid);
@@ -516,10 +648,11 @@ function App() {
   };
 
   const handleUnlikeNaat = async (naat) => {
+    if (!user) return;
     const likedPlaylistIndex = playlists.findIndex(p => p.name === "Liked Music");
-    if(likedPlaylistIndex === -1) return;
+    if (likedPlaylistIndex === -1) return;
 
-    const likedPlaylist = {...playlists[likedPlaylistIndex]};
+    const likedPlaylist = { ...playlists[likedPlaylistIndex] };
     likedPlaylist.songs = likedPlaylist.songs.filter(s => s.id !== naat.id);
     likedPlaylist.trackCount = likedPlaylist.songs.length;
 
@@ -535,17 +668,17 @@ function App() {
   // ✨ PRO UI: ELITE LAUNCH LOADING SCREEN!
   if (loading) {
     return (
-      <div className="h-[100dvh] w-screen bg-gradient-to-b from-neutral-950 via-black to-black flex flex-col items-center justify-center text-white gap-6">
+      <div className="h-[100dvh] w-screen bg-[var(--bg-app)] flex flex-col items-center justify-center text-[var(--text-primary)] gap-6">
         <div className="relative w-20 h-20 flex items-center justify-center">
           <div className="absolute inset-0 rounded-full border-2 border-[#1ed760]/30 animate-ping"></div>
-          <div className="w-14 h-14 bg-[#FF0000] rounded-full flex items-center justify-center shadow-[0_0_25px_rgba(255,0,0,0.5)] z-10">
-            <svg className="w-7 h-7 text-white fill-current translate-x-[2px]" viewBox="0 0 24 24">
-              <path d="M8 5v14l11-7z" />
-            </svg>
-          </div>
+          <img
+            src="/icons/icon-192x192.png"
+            alt="TEZ Music Logo"
+            className="w-16 h-16 rounded-2xl shadow-[0_0_25px_rgba(255,0,0,0.45)] z-10 object-cover"
+          />
         </div>
         <div className="flex flex-col items-center gap-1">
-          <span className="text-2xl font-extrabold tracking-widest font-sans text-white">TEZ MUSIC</span>
+          <span className="text-2xl font-extrabold tracking-widest font-sans text-[var(--text-primary)]">TEZ MUSIC</span>
           <span className="text-xs text-[#1ed760] font-medium tracking-widest uppercase animate-pulse">Loading Experience...</span>
         </div>
       </div>
@@ -553,11 +686,18 @@ function App() {
   }
 
   return (
-    <div className="flex flex-col h-[100dvh] w-screen relative overflow-hidden bg-black text-white">
-      
-      <audio 
-        ref={audioRef} 
-        src={currentNaat?.audioUrl} 
+    <div className="flex flex-col h-[100dvh] w-screen relative overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200">
+      <Helmet>
+        <title>TEZ Music — Stream Free Naats, Qawwali &amp; Quran Tilawat Online</title>
+        <meta
+          name="description"
+          content="TEZ Music is your free online Islamic audio platform for Naat-e-Paak, Naat Sharif, soulful Qawwali, Hamd, Manqabat, and Quran Tilawat MP3 streaming with no login required."
+        />
+      </Helmet>
+
+      <audio
+        ref={audioRef}
+        src={currentNaat?.audioUrl}
         preload="metadata"
         loop={isRepeating}
         onEnded={() => !isRepeating && playNext()}
@@ -567,14 +707,17 @@ function App() {
 
       {/* ✨ ADVANCED UI: GLOBAL FROSTED FLOATING TOAST SNACKBAR */}
       {toastMessage && (
-        <div className="fixed bottom-24 right-4 md:right-8 z-[99999] bg-neutral-900/95 backdrop-blur-2xl border border-neutral-700/80 text-white px-5 py-3.5 rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.8)] flex items-center gap-3 animate-bounce max-w-[90vw]">
+        <div
+          className="fixed bottom-24 right-4 md:right-8 z-[99999] bg-[var(--bg-modal)] backdrop-blur-2xl border border-[var(--border-strong)] text-[var(--text-primary)] px-5 py-3.5 rounded-2xl flex items-center gap-3 animate-bounce max-w-[90vw]"
+          style={{ boxShadow: 'var(--shadow-elevated)' }}
+        >
           <div className="w-7 h-7 rounded-full bg-[#1ed760] flex items-center justify-center text-black font-extrabold text-sm shrink-0 shadow-[0_0_12px_#1ed760]">
             ✓
           </div>
           <span className="text-sm font-semibold tracking-wide">{toastMessage}</span>
-          <button 
-            onClick={() => setToastMessage(null)} 
-            className="text-neutral-400 hover:text-white ml-2 p-1 focus:outline-none font-bold"
+          <button
+            onClick={() => setToastMessage(null)}
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] ml-2 p-1 focus:outline-none font-bold"
           >
             ✕
           </button>
@@ -589,10 +732,9 @@ function App() {
         userProfile={userProfile}
         toggleSidebar={() => setIsSidebarOpen(prev => !prev)}
         closeSidebar={() => setIsSidebarOpen(false)}
-        onAdminClick={() => { 
-          setShowAdmin(true); 
-          navigate('/admin'); 
-        }} 
+        onAdminClick={() => {
+          navigate('/admin');
+        }}
         songs={songs}
         onPlay={(naat) => setCurrentNaat(naat)}
         onSearchFocus={ensureAllSongsLoaded}
@@ -600,30 +742,33 @@ function App() {
 
       {/* MAIN CONTENT AREA */}
       <div className='flex flex-1 w-full overflow-hidden relative'>
-        <Sidebar 
+        <Sidebar
           isOpen={isSidebarOpen && !isOverlayRoute}
           onClose={() => setIsSidebarOpen(false)}
           playlists={playlists}
           setPlaylists={setPlaylists}
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
-          onPlaylistSelect={(playlist) => setSelectedPlaylist(playlist)} 
+          setActiveTab={() => {}}
+          onPlaylistSelect={(playlist) => setSelectedPlaylist(playlist)}
           user={user}
         />
-        
-        <div className="flex-1 overflow-y-auto overflow-x-hidden relative scroll-smooth bg-gradient-to-b from-neutral-900 to-black">
+
+        <div
+          className="flex-1 overflow-y-auto overflow-x-hidden relative scroll-smooth"
+          style={{ background: 'var(--bg-main)' }}
+        >
           <Suspense fallback={<RouteFallback />}>
             <Routes>
               <Route path="/" element={
-                <Main 
+                <Main
                   onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
                   songs={songs}
-                  artists={artists} 
+                  artists={artists}
                   onArtistClick={(artist) => {
                     setSelectedArtist(artist);
                     navigate(`/artist/${artist.id}`);
                   }}
-                  recentlyPlayed={recentlyPlayed}
+                  recentlyPlayed={user ? recentlyPlayed : []}
                   isLoading={musicLoading}
                   hasMoreSongs={hasMoreSongs}
                   onLoadMoreSongs={loadMoreSongs}
@@ -631,35 +776,46 @@ function App() {
                   onLoadMoreArtists={loadMoreArtists}
                 />
               } />
-                
+
               <Route path="/player" element={
-                <div className="fixed inset-0 z-[1000] bg-black">
-                  <PlayPage 
-                    naat={currentNaat} 
+                <div className="fixed inset-0 z-[10002] bg-[var(--bg-app)]">
+                  <PlayPage
+                    naat={currentNaat}
+                    user={user}
                     playPrevious={playPrevious}
                     playNext={playNext}
-                    onClose={() => navigate('/')} 
+                    onClose={() => navigate('/')}
                     userPlaylists={playlists}
                     handleLikeNaat={handleLikeNaat}
                     handleUnlikeNaat={handleUnlikeNaat}
                     onSaveToPlaylist={(playlistName) => handleSaveToPlaylist(playlistName, currentNaat)}
-                    {...audioProps} 
+                    {...audioProps}
                   />
                 </div>
               } />
 
-              <Route path="/settings" element={<SettingsView userProfile={userProfile} onUpdateProfile={setUserProfile} onLogout={handleLogout} />} />
+              <Route
+                path="/settings"
+                element={
+                  <SettingsView
+                    user={user}
+                    userProfile={userProfile}
+                    onUpdateProfile={setUserProfile}
+                    onLogout={handleLogout}
+                  />
+                }
+              />
               <Route path="/playlist/:id" element={<PlaylistView allPlaylists={playlists} onPlay={(naat) => setCurrentNaat(naat)} onUnlike={handleUnlikeNaat} />} />
               <Route path="/artist/:id" element={<ArtistView artists={artists} songs={songs} onPlay={(naat) => setCurrentNaat(naat)} onBack={() => navigate('/')} ensureAllSongsLoaded={ensureAllSongsLoaded} ensureAllArtistsLoaded={ensureAllArtistsLoaded} />} />
-              <Route path="/admin" element={(user?.email === "mdtaffique@gmail.com" || showAdmin) ? <AdminDashboard onAddSong={handleAddNewSong} onBack={() => { setShowAdmin(false); navigate('/'); }} /> : <div className="p-10">Access Denied</div>} />
+              <Route path="/admin" element={user?.email === "mdtaffique@gmail.com" ? <AdminDashboard onAddSong={handleAddNewSong} onBack={() => navigate('/')} /> : <div className="p-10 text-[var(--text-primary)]">Access Denied</div>} />
 
               <Route path="/login" element={
-                <Main 
-                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }} 
-                  songs={songs} 
-                  artists={artists} 
-                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }} 
-                  recentlyPlayed={recentlyPlayed}
+                <Main
+                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
+                  songs={songs}
+                  artists={artists}
+                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }}
+                  recentlyPlayed={user ? recentlyPlayed : []}
                   isLoading={musicLoading}
                   hasMoreSongs={hasMoreSongs}
                   onLoadMoreSongs={loadMoreSongs}
@@ -668,12 +824,12 @@ function App() {
                 />
               } />
               <Route path="/signup" element={
-                <Main 
-                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }} 
-                  songs={songs} 
-                  artists={artists} 
-                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }} 
-                  recentlyPlayed={recentlyPlayed}
+                <Main
+                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
+                  songs={songs}
+                  artists={artists}
+                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }}
+                  recentlyPlayed={user ? recentlyPlayed : []}
                   isLoading={musicLoading}
                   hasMoreSongs={hasMoreSongs}
                   onLoadMoreSongs={loadMoreSongs}
@@ -687,10 +843,10 @@ function App() {
       </div>
 
       {/* BOTTOM PLAY BAR */}
-      <PlayBar 
-        naat={currentNaat} 
-        isVisible={currentNaat !== null && location.pathname !== '/player'} 
-        onExpand={() => navigate('/player')} 
+      <PlayBar
+        naat={currentNaat}
+        isVisible={currentNaat !== null && location.pathname !== '/player'}
+        onExpand={() => navigate('/player')}
         playNext={playNext}
         playPrevious={playPrevious}
         songs={songs}
