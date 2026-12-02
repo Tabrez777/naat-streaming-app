@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { Helmet } from 'react-helmet-async';
 
 const PlaylistView = ({ allPlaylists, onPlay, onUnlike }) => {
   const { id } = useParams();
@@ -61,6 +62,9 @@ const PlaylistView = ({ allPlaylists, onPlay, onUnlike }) => {
 
   return (
     <div className="flex-1 bg-[var(--bg-surface)] rounded-lg p-6 overflow-y-auto text-[var(--text-primary)] min-h-full pb-32">
+      <Helmet>
+        <title>{`${playlist.name} | TEZ Music`}</title>
+      </Helmet>
 
       {/* Header Section */}
       <div className="flex items-end gap-6 mb-8 border-b border-[var(--border-subtle)] pb-6">

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import TezLogo from './TezLogo';
 
 const Sidebar = ({ playlists = [], setPlaylists, onPlaylistSelect, activeTab, setActiveTab, isOpen, onClose, user }) => {
   const [isCreating, setIsCreating] = useState(false);
@@ -171,10 +172,22 @@ const Sidebar = ({ playlists = [], setPlaylists, onPlaylistSelect, activeTab, se
               </svg>
             </button>
 
-            <div className="flex items-center gap-2 cursor-pointer" onClick={() => { navigate('/'); onClose(); }}>
-              <img src="/icons/icon-96x96.png" alt="TEZ Music Logo" className="w-7 h-7 rounded-lg object-cover" />
-              <span className="text-xl font-extrabold tracking-tight font-sans">TEZ Music</span>
-            </div>
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/');
+                onClose();
+              }}
+              aria-label="TEZ Music Home"
+              className="flex items-center cursor-pointer no-underline"
+            >
+              <TezLogo
+                sizeClass="w-7 h-7 rounded-lg"
+                textClassName="text-xl font-extrabold tracking-tight font-sans text-[var(--text-primary)]"
+                gapClass="gap-2"
+              />
+            </a>
           </div>
 
           <button

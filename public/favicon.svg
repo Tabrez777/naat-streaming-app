@@ -1,21 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="TEZ Music">
   <defs>
-    <radialGradient id="bg" cx="40%" cy="35%" r="55%">
-      <stop offset="0%" stop-color="#CC0000"/>
-      <stop offset="100%" stop-color="#1a0000"/>
+    <clipPath id="orb-clip">
+      <circle cx="256" cy="256" r="204" />
+    </clipPath>
+    <radialGradient id="orb-base" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#140405" />
+      <stop offset="72%" stop-color="#0D0203" />
+      <stop offset="100%" stop-color="#260305" />
     </radialGradient>
+    <radialGradient id="glow-tr" cx="80%" cy="28%" r="54%">
+      <stop offset="0%" stop-color="#FF1A1A" stop-opacity="0.95" />
+      <stop offset="38%" stop-color="#B80008" stop-opacity="0.72" />
+      <stop offset="75%" stop-color="#3B0004" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#0A0203" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-bl" cx="23%" cy="74%" r="50%">
+      <stop offset="0%" stop-color="#E6000D" stop-opacity="0.88" />
+      <stop offset="42%" stop-color="#8A0006" stop-opacity="0.55" />
+      <stop offset="80%" stop-color="#2A0003" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#0A0203" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="orb-rim" x1="15%" y1="85%" x2="85%" y2="15%">
+      <stop offset="0%" stop-color="#E11D24" stop-opacity="0.5" />
+      <stop offset="48%" stop-color="#52080A" stop-opacity="0.2" />
+      <stop offset="100%" stop-color="#FF2E2E" stop-opacity="0.6" />
+    </linearGradient>
   </defs>
-  <!-- Dark background circle -->
-  <rect width="512" height="512" rx="96" fill="#0A0A0A"/>
-  <!-- Red glowing circle -->
-  <circle cx="256" cy="256" r="210" fill="url(#bg)"/>
-  <!-- Letter T with integrated play button -->
-  <g fill="#FFFEF2">
-    <!-- T horizontal bar -->
-    <rect x="120" y="130" width="200" height="45" rx="8"/>
-    <!-- T vertical stem -->
-    <rect x="195" y="130" width="48" height="220" rx="6"/>
-    <!-- Play triangle merging from T stem -->
-    <polygon points="243,235 350,305 243,375"/>
+
+  <rect width="512" height="512" rx="108" fill="#0A0A0A" />
+  <circle cx="256" cy="256" r="212" fill="#990008" opacity="0.16" />
+
+  <g clip-path="url(#orb-clip)">
+    <circle cx="256" cy="256" r="204" fill="url(#orb-base)" />
+    <circle cx="256" cy="256" r="204" fill="url(#glow-tr)" />
+    <circle cx="256" cy="256" r="204" fill="url(#glow-bl)" />
+  </g>
+
+  <circle cx="256" cy="256" r="203" fill="none" stroke="url(#orb-rim)" stroke-width="3" />
+
+  <g fill="#F8F7EC">
+    <path d="M 164 162 H 320 Q 330 162 330 172 V 206 Q 330 212 324 212 H 311 Q 305 212 305 206 V 197 Q 305 188 296 188 H 258 V 344 Q 258 348 254 348 H 230 Q 226 348 226 344 V 188 H 188 Q 179 188 179 197 V 206 Q 179 212 173 212 H 160 Q 154 212 154 206 V 172 Q 154 162 164 162 Z" />
+    <path d="M 275 231 Q 275 224 281 228 L 363 277 Q 369 281 363 285 L 281 335 Q 275 339 275 332 V 316 L 330 281 L 297 261 V 284 L 275 297 Z" />
   </g>
 </svg>

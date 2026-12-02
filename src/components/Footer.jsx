@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import TezLogo from './TezLogo';
 
 const Footer = () => {
   const [showAbout, setShowAbout] = useState(false);
@@ -11,10 +12,11 @@ const Footer = () => {
 
         {/* Brand Column */}
         <div className="flex flex-col gap-4 w-full md:w-1/3">
-          <div className="flex items-center gap-2.5">
-            <img src="/icons/icon-96x96.png" alt="TEZ Music Logo" className="w-8 h-8 rounded-lg object-cover" />
-            <span className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">TEZ Music</span>
-          </div>
+          <TezLogo
+            sizeClass="w-8 h-8 rounded-lg shadow-sm"
+            textClassName="text-2xl font-bold tracking-tight text-[var(--text-primary)]"
+            gapClass="gap-2.5"
+          />
           <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
             Your ultimate destination for Naat-e-Paak, Qawwalis, and Quran Tilawat. Listen, explore, and connect with your faith.
           </p>

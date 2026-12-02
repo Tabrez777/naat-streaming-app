@@ -6,6 +6,7 @@ import Navbar from './components/Navbar';
 import Main from './components/Main';
 import PlayBar from './components/PlayBar';
 import Sidebar from './components/Sidebar';
+import { TezLogoMark } from './components/TezLogo';
 import './index.css';
 
 import { auth, db } from './firebase';
@@ -122,7 +123,13 @@ function App() {
 
   const activeTab = location.pathname.startsWith('/settings') ? 'Settings' : (location.pathname === '/' ? 'Home' : '');
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem('userId'));
+    } catch {
+      return false;
+    }
+  });
   const [musicLoading, setMusicLoading] = useState(true);
   const [songs, setSongs] = useState([]);
   const [hasMoreSongs, setHasMoreSongs] = useState(false);
@@ -671,10 +678,9 @@ function App() {
       <div className="h-[100dvh] w-screen bg-[var(--bg-app)] flex flex-col items-center justify-center text-[var(--text-primary)] gap-6">
         <div className="relative w-20 h-20 flex items-center justify-center">
           <div className="absolute inset-0 rounded-full border-2 border-[#1ed760]/30 animate-ping"></div>
-          <img
-            src="/icons/icon-192x192.png"
-            alt="TEZ Music Logo"
-            className="w-16 h-16 rounded-2xl shadow-[0_0_25px_rgba(255,0,0,0.45)] z-10 object-cover"
+          <TezLogoMark
+            className="w-16 h-16 rounded-2xl shadow-[0_0_25px_rgba(255,0,0,0.45)] z-10"
+            title="TEZ Music Logo"
           />
         </div>
         <div className="flex flex-col items-center gap-1">
@@ -688,11 +694,12 @@ function App() {
   return (
     <div className="flex flex-col h-[100dvh] w-screen relative overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] transition-colors duration-200">
       <Helmet>
-        <title>TEZ Music — Stream Free Naats, Qawwali &amp; Quran Tilawat Online</title>
+        <title>TEZ Music — Listen to Naats, Qawwali &amp; Quran Tilawat Free Online</title>
         <meta
           name="description"
-          content="TEZ Music is your free online Islamic audio platform for Naat-e-Paak, Naat Sharif, soulful Qawwali, Hamd, Manqabat, and Quran Tilawat MP3 streaming with no login required."
+          content="Stream the best Naat-e-Paak, Naat Sharif, soulful Qawwali, Hamd, Manqabat, and Quran Tilawat MP3 online for free on TEZ Music. Listen anytime with no login required."
         />
+        <meta property="og:site_name" content="TEZ Music" />
       </Helmet>
 
       <audio

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import SearchBar from './SearchBar';
+import TezLogo from './TezLogo';
 
 const LoginModal = lazy(() => import('./LoginModel'));
 const SignupModal = lazy(() => import('./SignUpModel'));
@@ -100,16 +101,21 @@ const Navbar = ({ user, onLogin, onLogout, toggleSidebar, onAdminClick, userProf
           </svg>
         </button>
 
-        <div className="flex items-center gap-2 cursor-pointer" onClick={() => navigateTo('/')}>
-          <img
-            src="/icons/icon-96x96.png"
-            alt="TEZ Music Logo"
-            className="w-7 h-7 md:w-8 md:h-8 rounded-lg object-cover shadow-sm"
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            navigateTo('/');
+          }}
+          aria-label="TEZ Music Home"
+          className="flex items-center cursor-pointer no-underline"
+        >
+          <TezLogo
+            sizeClass="w-7 h-7 md:w-8 md:h-8 rounded-lg shadow-sm"
+            textClassName="text-base md:text-xl font-extrabold tracking-tight font-sans text-[var(--text-primary)]"
+            gapClass="gap-2"
           />
-          <span className="text-base md:text-xl font-extrabold tracking-tight font-sans text-[var(--text-primary)]">
-            TEZ Music
-          </span>
-        </div>
+        </a>
       </div>
 
       {/* 🔍 Center Search Component Area */}

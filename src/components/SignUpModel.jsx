@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { auth, db, googleProvider } from '../firebase';
 import { createUserWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { TezLogoMark } from './TezLogo';
 
 const SignupModal = ({ onClose, onSignupSuccess, onSwitchToLogin }) => {
   const [email, setEmail] = useState('');
@@ -72,7 +73,8 @@ const SignupModal = ({ onClose, onSignupSuccess, onSwitchToLogin }) => {
         </button>
 
         <div className="text-center mb-6">
-          <h2 className="text-2xl md:text-3xl font-bold text-[var(--text-primary)] mb-1.5">Create an account 🎉</h2>
+          <TezLogoMark className="w-12 h-12 rounded-xl mx-auto mb-3 shadow-md" decorative />
+          <h2 className="text-2xl md:text-3xl font-bold text-[var(--text-primary)] mb-1.5">Create an account</h2>
           <p className="text-[var(--text-secondary)] text-sm">Save your favorite Naats, history, and playlists.</p>
         </div>
 

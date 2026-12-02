@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Helmet } from 'react-helmet-async';
 import { useTheme } from '../context/useTheme';
 
 // Reusable Toggle Component
@@ -60,6 +61,9 @@ const SettingsView = ({ user, userProfile, onUpdateProfile, onLogout }) => {
       className="flex-1 p-6 md:p-10 text-[var(--text-primary)] overflow-y-auto min-h-full pb-32 scrollbar-hide font-sans relative"
       style={{ background: 'var(--bg-main)' }}
     >
+      <Helmet>
+        <title>Settings | TEZ Music</title>
+      </Helmet>
       <div className="max-w-4xl mx-auto">
         <h1 className="text-3xl md:text-5xl font-black mb-2 text-[var(--text-primary)]">
           Settings
