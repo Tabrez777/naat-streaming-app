@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import { signOut } from 'firebase/auth';
@@ -7,10 +7,30 @@ import Main from './components/Main';
 import PlayBar from './components/PlayBar';
 import Sidebar from './components/Sidebar';
 import { TezLogoMark } from './components/TezLogo';
+import {
+  EQUALIZER_PRESET_OPTIONS,
+  STREAMING_QUALITY_OPTIONS,
+  useSettings,
+} from './context/useSettings';
+import { mergeSiteUpdates } from './data/siteUpdates';
 import './index.css';
 
 import { auth, db } from './firebase';
-import { doc, getDoc, updateDoc, collection, addDoc, getDocs, increment, query, orderBy, limit, startAfter, where } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  updateDoc,
+  collection,
+  addDoc,
+  getDocs,
+  increment,
+  query,
+  orderBy,
+  limit,
+  startAfter,
+  where,
+  onSnapshot,
+} from 'firebase/firestore';
 
 const PlayPage = lazy(() => import('./components/PlayPage'));
 const PlaylistView = lazy(() => import('./components/PlaylistView'));
@@ -28,6 +48,17 @@ const mergeUniqueById = (existing, incoming) => {
   const seen = new Set(existing.map((item) => item.id));
   const additions = incoming.filter((item) => item?.id && !seen.has(item.id));
   return additions.length > 0 ? [...existing, ...additions] : existing;
+};
+
+const upsertNewestSongs = (existing, incomingNewest) => {
+  if (!incomingNewest || incomingNewest.length === 0) return existing;
+  const incomingMap = new Map(incomingNewest.map((item) => [item.id, item]));
+  const existingIds = new Set(existing.map((item) => item.id));
+  const newHead = incomingNewest.filter((item) => item?.id && !existingIds.has(item.id));
+  const updatedExisting = existing.map((item) =>
+    incomingMap.has(item.id) ? { ...item, ...incomingMap.get(item.id) } : item
+  );
+  return [...newHead, ...updatedExisting];
 };
 
 const sanitizeSongForHistory = (song) => {
@@ -58,6 +89,28 @@ const sanitizeHistoryList = (items) => {
 };
 
 const getUserHistoryKey = (uid) => (uid ? `recentlyPlayed_${uid}` : null);
+const getUserProfileKey = (uid) => (uid ? `tez_profile_${uid}` : null);
+
+const loadLocalProfile = (uid) => {
+  const key = getUserProfileKey(uid);
+  if (!key) return {};
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveLocalProfile = (uid, profile) => {
+  const key = getUserProfileKey(uid);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(profile));
+  } catch {
+    // Ignore storage failures
+  }
+};
 
 const loadUserHistory = (userData) => {
   if (!userData?.uid) return [];
@@ -98,30 +151,47 @@ const RouteFallback = () => (
 function App() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { settings, hydrateUserSettings, setActiveUserUid } = useSettings();
 
   // ✨ PRO UI: TOAST SNACKBAR STATE & MAGIC OVERRIDE
   const [toastMessage, setToastMessage] = useState(null);
+  const toastTimerRef = useRef(null);
+
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+    }, 3500);
+  }, []);
 
   useEffect(() => {
-    window.alert = (msg) => {
-      setToastMessage(msg);
-      setTimeout(() => {
-        setToastMessage(null);
-      }, 3500);
+    window.alert = showToast;
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, []);
+  }, [showToast]);
 
   // --- CORE APP STATE ---
   const [playlists, setPlaylists] = useState([]);
   const [currentNaat, setCurrentNaat] = useState(null);
-
   const [selectedPlaylist, setSelectedPlaylist] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [user, setUser] = useState(null);
   const [selectedArtist, setSelectedArtist] = useState(null);
   const [artists, setArtists] = useState([]);
+  const [remoteSiteUpdates, setRemoteSiteUpdates] = useState([]);
 
-  const activeTab = location.pathname.startsWith('/settings') ? 'Settings' : (location.pathname === '/' ? 'Home' : '');
+  const siteUpdates = useMemo(
+    () => mergeSiteUpdates(remoteSiteUpdates),
+    [remoteSiteUpdates]
+  );
+
+  const activeTab = location.pathname.startsWith('/settings')
+    ? 'Settings'
+    : location.pathname === '/'
+      ? 'Home'
+      : '';
 
   const [loading, setLoading] = useState(() => {
     try {
@@ -145,8 +215,15 @@ function App() {
   const hasMoreArtistsRef = useRef(false);
   const loadingArtistsRef = useRef(false);
 
-  // --- AUDIO MASTER STATE ---
-  const audioRef = useRef(null);
+  // --- AUDIO MASTER STATE (DUAL-SLOT FOR CROSSFADE + GAPLESS + EQ) ---
+  const audioSlot0Ref = useRef(null);
+  const audioSlot1Ref = useRef(null);
+  const [activeSlot, setActiveSlot] = useState(0);
+  const activeSlotRef = useRef(0);
+  const [slotTracks, setSlotTracks] = useState([null, null]);
+  const [corsBlockedUrls, setCorsBlockedUrls] = useState(() => new Set());
+  const corsBlockedUrlsRef = useRef(new Set());
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -154,9 +231,27 @@ function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [isRepeating, setIsRepeating] = useState(false);
   const previousVolume = useRef(1);
+
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
+  const isRepeatingRef = useRef(isRepeating);
+  const isPlayingRef = useRef(isPlaying);
+  const settingsRef = useRef(settings);
+
+  const crossfadeIntervalRef = useRef(null);
+  const crossfadingRef = useRef(false);
+  const skipNextAutoPlayRef = useRef(false);
+  const pendingResumeRef = useRef({ time: 0, shouldPlay: false });
+  const lastProgressRef = useRef({ trackId: null, time: 0 });
+  const prevWantsCorsRef = useRef(settings.equalizerPreset !== 'flat');
+
+  // Web Audio EQ + Compressor pipeline per <audio> element
+  const audioContextRef = useRef(null);
+  const mediaNodesMapRef = useRef(new WeakMap());
+
   const [userProfile, setUserProfile] = useState({
-    name: "",
-    avatarUrl: ""
+    name: '',
+    avatarUrl: '',
   });
 
   // Listening history stays empty unless a logged-in user is authenticated
@@ -173,22 +268,211 @@ function App() {
     recentlyPlayedRef.current = recentlyPlayed;
   }, [recentlyPlayed]);
 
-  const toggleRepeat = () => setIsRepeating(!isRepeating);
-  const isOverlayRoute = location.pathname === '/login' || location.pathname === '/signup' || location.pathname === '/account' || location.pathname === '/player';
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
 
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    isRepeatingRef.current = isRepeating;
+  }, [isRepeating]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    corsBlockedUrlsRef.current = corsBlockedUrls;
+  }, [corsBlockedUrls]);
+
+  const getSlotElement = useCallback((slotIndex) => {
+    return slotIndex === 0 ? audioSlot0Ref.current : audioSlot1Ref.current;
+  }, []);
+
+  const getEffectiveVolume = useCallback(() => {
+    if (isMutedRef.current) return 0;
+    const base = volumeRef.current;
+    return settingsRef.current.normalizeVolume ? Math.min(0.88, base * 0.88) : base;
+  }, []);
+
+  const currentQualityOption = useMemo(
+    () =>
+      STREAMING_QUALITY_OPTIONS.find((q) => q.id === settings.streamingQuality) ||
+      STREAMING_QUALITY_OPTIONS[0],
+    [settings.streamingQuality]
+  );
+
+  const currentEqPreset = useMemo(
+    () =>
+      EQUALIZER_PRESET_OPTIONS.find((p) => p.id === settings.equalizerPreset) ||
+      EQUALIZER_PRESET_OPTIONS[0],
+    [settings.equalizerPreset]
+  );
+
+  const ensureEqPipeline = useCallback((audioEl) => {
+    if (!audioEl || !audioEl.crossOrigin) return null;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!audioContextRef.current) {
+        audioContextRef.current = new AudioCtx();
+      }
+      const ctx = audioContextRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      let chain = mediaNodesMapRef.current.get(audioEl);
+      if (!chain) {
+        const source = ctx.createMediaElementSource(audioEl);
+        const low = ctx.createBiquadFilter();
+        low.type = 'lowshelf';
+        low.frequency.value = 120;
+
+        const mid = ctx.createBiquadFilter();
+        mid.type = 'peaking';
+        mid.frequency.value = 1000;
+        mid.Q.value = 1.0;
+
+        const high = ctx.createBiquadFilter();
+        high.type = 'highshelf';
+        high.frequency.value = 6000;
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = -18;
+        compressor.knee.value = 24;
+        compressor.ratio.value = 4;
+        compressor.attack.value = 0.005;
+        compressor.release.value = 0.18;
+
+        source.connect(low);
+        low.connect(mid);
+        mid.connect(high);
+        high.connect(compressor);
+        compressor.connect(ctx.destination);
+
+        chain = { low, mid, high, compressor };
+        mediaNodesMapRef.current.set(audioEl, chain);
+      }
+
+      return chain;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const applyEqToElement = useCallback(
+    (audioEl) => {
+      if (!audioEl || !audioEl.crossOrigin) return;
+      const preset =
+        EQUALIZER_PRESET_OPTIONS.find((p) => p.id === settingsRef.current.equalizerPreset) ||
+        EQUALIZER_PRESET_OPTIONS[0];
+      if (preset.id === 'flat' && !mediaNodesMapRef.current.has(audioEl)) return;
+
+      const chain = ensureEqPipeline(audioEl);
+      if (!chain || !audioContextRef.current) return;
+      const now = audioContextRef.current.currentTime;
+      chain.low.gain.setTargetAtTime(preset.bass, now, 0.03);
+      chain.mid.gain.setTargetAtTime(preset.mid, now, 0.03);
+      chain.high.gain.setTargetAtTime(preset.treble, now, 0.03);
+      chain.compressor.ratio.setTargetAtTime(
+        settingsRef.current.normalizeVolume ? 4 : 1,
+        now,
+        0.03
+      );
+    },
+    [ensureEqPipeline]
+  );
+
+  // Sync EQ & effective volume live whenever settings/volume/mute change
+  useEffect(() => {
+    const wantsCors = settings.equalizerPreset !== 'flat';
+    if (prevWantsCorsRef.current !== wantsCors) {
+      prevWantsCorsRef.current = wantsCors;
+      if (currentNaat && lastProgressRef.current.trackId === currentNaat.id) {
+        pendingResumeRef.current = {
+          time: lastProgressRef.current.time,
+          shouldPlay: isPlayingRef.current,
+        };
+      }
+    }
+
+    const activeEl = getSlotElement(activeSlotRef.current);
+    if (!activeEl) return;
+    if (!crossfadingRef.current) {
+      activeEl.volume = getEffectiveVolume();
+    }
+    if (wantsCors || mediaNodesMapRef.current.has(activeEl)) {
+      applyEqToElement(activeEl);
+    }
+  }, [
+    volume,
+    isMuted,
+    settings.normalizeVolume,
+    settings.equalizerPreset,
+    currentNaat,
+    getEffectiveVolume,
+    getSlotElement,
+    applyEqToElement,
+    currentEqPreset,
+  ]);
+
+  const cancelCrossfade = useCallback(() => {
+    if (crossfadeIntervalRef.current) {
+      clearInterval(crossfadeIntervalRef.current);
+      crossfadeIntervalRef.current = null;
+    }
+    if (crossfadingRef.current) {
+      crossfadingRef.current = false;
+      const inactiveEl = getSlotElement(1 - activeSlotRef.current);
+      if (inactiveEl) {
+        inactiveEl.pause();
+        inactiveEl.currentTime = 0;
+        inactiveEl.volume = getEffectiveVolume();
+      }
+      const activeEl = getSlotElement(activeSlotRef.current);
+      if (activeEl) {
+        activeEl.volume = getEffectiveVolume();
+      }
+    }
+  }, [getEffectiveVolume, getSlotElement]);
+
+  useEffect(() => {
+    return () => {
+      if (crossfadeIntervalRef.current) {
+        clearInterval(crossfadeIntervalRef.current);
+      }
+    };
+  }, []);
+
+  const toggleRepeat = () => setIsRepeating((prev) => !prev);
+  const isOverlayRoute =
+    location.pathname === '/login' ||
+    location.pathname === '/signup' ||
+    location.pathname === '/account' ||
+    location.pathname === '/player';
+
+  // Fetch initial artists
   useEffect(() => {
     const fetchInitialArtists = async () => {
       try {
-        const artistQuery = query(collection(db, "artists"), limit(INITIAL_ARTIST_BATCH));
+        const artistQuery = query(collection(db, 'artists'), limit(INITIAL_ARTIST_BATCH));
         const snapshot = await getDocs(artistQuery);
-        const artistData = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+        const artistData = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
         lastArtistDocRef.current = snapshot.docs[snapshot.docs.length - 1] || null;
         const more = snapshot.docs.length === INITIAL_ARTIST_BATCH;
         hasMoreArtistsRef.current = more;
         setHasMoreArtists(more);
         setArtists(artistData);
       } catch (error) {
-        console.error("Error fetching artists:", error);
+        console.error('Error fetching artists:', error);
       }
     };
     fetchInitialArtists();
@@ -199,19 +483,19 @@ function App() {
     loadingArtistsRef.current = true;
     try {
       const nextQuery = query(
-        collection(db, "artists"),
+        collection(db, 'artists'),
         startAfter(lastArtistDocRef.current),
         limit(ARTIST_PAGE_SIZE)
       );
       const snapshot = await getDocs(nextQuery);
-      const nextArtists = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+      const nextArtists = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
       lastArtistDocRef.current = snapshot.docs[snapshot.docs.length - 1] || lastArtistDocRef.current;
       const more = snapshot.docs.length === ARTIST_PAGE_SIZE;
       hasMoreArtistsRef.current = more;
       setHasMoreArtists(more);
-      setArtists(prev => mergeUniqueById(prev, nextArtists));
+      setArtists((prev) => mergeUniqueById(prev, nextArtists));
     } catch (error) {
-      console.error("Error loading more artists:", error);
+      console.error('Error loading more artists:', error);
     } finally {
       loadingArtistsRef.current = false;
     }
@@ -232,36 +516,41 @@ function App() {
       );
 
       if (isDuplicate) {
-        alert("Wait! This track has already been uploaded.");
+        showToast('Wait! This track has already been uploaded.');
         return;
       }
 
-      const songsCollectionRef = collection(db, "songs");
+      const createdAt = new Date();
+      const songsCollectionRef = collection(db, 'songs');
       const docRef = await addDoc(songsCollectionRef, {
         ...newSongData,
         playCount: 0,
-        createdAt: new Date(),
+        createdAt,
       });
 
-      const newSong = { id: docRef.id, ...newSongData };
-      setSongs((prevSongs) => [newSong, ...prevSongs]);
-      alert("Track uploaded successfully! 🎵");
+      const newSong = { id: docRef.id, ...newSongData, playCount: 0, createdAt };
+      setSongs((prevSongs) => upsertNewestSongs(prevSongs, [newSong]));
+      showToast('Track uploaded successfully! 🎵');
     } catch (error) {
-      console.error("Error adding track: ", error);
-      alert("Uh oh! Failed to upload.");
+      console.error('Error adding track: ', error);
+      showToast('Uh oh! Failed to upload.');
     }
   };
 
+  // Initial songs batch + live newest songs listener for real-time notifications
   useEffect(() => {
     const fetchInitialMusicData = async () => {
       try {
         const songsQuery = query(
-          collection(db, "songs"),
-          orderBy("createdAt", "desc"),
+          collection(db, 'songs'),
+          orderBy('createdAt', 'desc'),
           limit(INITIAL_SONG_BATCH)
         );
         const initialSnapshot = await getDocs(songsQuery);
-        let songsList = initialSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+        let songsList = initialSnapshot.docs.map((docSnap) => ({
+          id: docSnap.id,
+          ...docSnap.data(),
+        }));
         lastSongDocRef.current = initialSnapshot.docs[initialSnapshot.docs.length - 1] || null;
 
         const hasMore = initialSnapshot.docs.length === INITIAL_SONG_BATCH;
@@ -269,36 +558,73 @@ function App() {
         allSongsLoadedRef.current = !hasMore;
         setHasMoreSongs(hasMore);
 
-        // If the newest batch doesn't contain enough preview tracks for a category,
-        // fetch a small preview slice for missing categories only (single-field index).
         if (hasMore) {
           const categoryChecks = ['naat', 'qawwali', 'tilawat'].filter((cat) => {
             if (cat === 'naat') {
-              return songsList.filter(s => s.category?.toLowerCase() === 'naat' || !s.category).length < 4;
+              return songsList.filter((s) => s.category?.toLowerCase() === 'naat' || !s.category).length < 4;
             }
-            return songsList.filter(s => s.category?.toLowerCase() === cat).length < 4;
+            return songsList.filter((s) => s.category?.toLowerCase() === cat).length < 4;
           });
           if (categoryChecks.length > 0) {
             const fallbackSnapshots = await Promise.all(
               categoryChecks.map((cat) =>
-                getDocs(query(collection(db, "songs"), where("category", "==", cat), limit(7)))
+                getDocs(query(collection(db, 'songs'), where('category', '==', cat), limit(7)))
               )
             );
             for (const snap of fallbackSnapshots) {
-              const extra = snap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+              const extra = snap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
               songsList = mergeUniqueById(songsList, extra);
             }
           }
         }
 
-        setSongs(songsList);
+        setSongs((prev) => upsertNewestSongs(prev, songsList));
       } catch (error) {
-        console.error("Error fetching music data:", error);
+        console.error('Error fetching music data:', error);
       } finally {
         setMusicLoading(false);
       }
     };
     fetchInitialMusicData();
+
+    const liveSongsQuery = query(
+      collection(db, 'songs'),
+      orderBy('createdAt', 'desc'),
+      limit(15)
+    );
+    const unsubscribeSongs = onSnapshot(
+      liveSongsQuery,
+      (snapshot) => {
+        const newest = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+        if (newest.length > 0) {
+          setSongs((prev) => upsertNewestSongs(prev, newest));
+        }
+      },
+      (err) => {
+        console.error('Live songs listener error:', err);
+      }
+    );
+
+    const liveSiteUpdatesQuery = query(
+      collection(db, 'site_updates'),
+      orderBy('createdAt', 'desc'),
+      limit(15)
+    );
+    const unsubscribeUpdates = onSnapshot(
+      liveSiteUpdatesQuery,
+      (snapshot) => {
+        const items = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+        setRemoteSiteUpdates(items);
+      },
+      (err) => {
+        console.error('Live site updates listener error:', err);
+      }
+    );
+
+    return () => {
+      unsubscribeSongs();
+      unsubscribeUpdates();
+    };
   }, []);
 
   const loadMoreSongs = useCallback(async () => {
@@ -311,21 +637,21 @@ function App() {
     const promise = (async () => {
       try {
         const nextQuery = query(
-          collection(db, "songs"),
-          orderBy("createdAt", "desc"),
+          collection(db, 'songs'),
+          orderBy('createdAt', 'desc'),
           startAfter(lastSongDocRef.current),
           limit(SONG_PAGE_SIZE)
         );
         const nextSnapshot = await getDocs(nextQuery);
-        const nextSongs = nextSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+        const nextSongs = nextSnapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
         lastSongDocRef.current = nextSnapshot.docs[nextSnapshot.docs.length - 1] || lastSongDocRef.current;
         const more = nextSnapshot.docs.length === SONG_PAGE_SIZE;
         hasMoreSongsRef.current = more;
         if (!more) allSongsLoadedRef.current = true;
         setHasMoreSongs(more);
-        setSongs(prev => mergeUniqueById(prev, nextSongs));
+        setSongs((prev) => mergeUniqueById(prev, nextSongs));
       } catch (error) {
-        console.error("Error loading more songs:", error);
+        console.error('Error loading more songs:', error);
       } finally {
         loadingSongsRef.current = false;
         inFlightSongsPromiseRef.current = null;
@@ -351,13 +677,13 @@ function App() {
 
         while (more && currentCursor) {
           const batchQuery = query(
-            collection(db, "songs"),
-            orderBy("createdAt", "desc"),
+            collection(db, 'songs'),
+            orderBy('createdAt', 'desc'),
             startAfter(currentCursor),
             limit(50)
           );
           const batchSnap = await getDocs(batchQuery);
-          batchSnap.docs.forEach(docSnap => collected.push({ id: docSnap.id, ...docSnap.data() }));
+          batchSnap.docs.forEach((docSnap) => collected.push({ id: docSnap.id, ...docSnap.data() }));
           currentCursor = batchSnap.docs[batchSnap.docs.length - 1] || currentCursor;
           more = batchSnap.docs.length === 50;
         }
@@ -367,10 +693,10 @@ function App() {
         allSongsLoadedRef.current = true;
         setHasMoreSongs(false);
         if (collected.length > 0) {
-          setSongs(prev => mergeUniqueById(prev, collected));
+          setSongs((prev) => mergeUniqueById(prev, collected));
         }
       } catch (error) {
-        console.error("Error loading full catalog:", error);
+        console.error('Error loading full catalog:', error);
       } finally {
         loadingSongsRef.current = false;
         inFlightSongsPromiseRef.current = null;
@@ -383,18 +709,18 @@ function App() {
 
   useEffect(() => {
     let playTimer;
-    if (isPlaying && currentNaat) {
+    if (isPlaying && currentNaat && !settings.privateSession) {
       playTimer = setTimeout(async () => {
         try {
-          const trackRef = doc(db, "songs", currentNaat.id);
+          const trackRef = doc(db, 'songs', currentNaat.id);
           await updateDoc(trackRef, { playCount: increment(1) });
         } catch (error) {
-          console.error("Failed to update play count:", error);
+          console.error('Failed to update play count:', error);
         }
       }, 30000);
     }
     return () => clearTimeout(playTimer);
-  }, [currentNaat, isPlaying]);
+  }, [currentNaat, isPlaying, settings.privateSession]);
 
   useEffect(() => {
     const checkPersistentSession = async () => {
@@ -407,75 +733,181 @@ function App() {
 
       if (savedUserId) {
         try {
-          const docRef = doc(db, "users", savedUserId);
+          const docRef = doc(db, 'users', savedUserId);
           const docSnap = await getDoc(docRef);
 
           if (docSnap.exists()) {
             const userData = docSnap.data();
-            userRef.current = userData;
-            setUser(userData);
-            setPlaylists(userData.playlists || []);
-            setUserProfile(prev => ({
-              name: prev.name || userData.username || userData.email?.split('@')[0] || '',
-              avatarUrl: prev.avatarUrl || '',
-            }));
-            const restoredHistory = loadUserHistory(userData);
+            const localProf = loadLocalProfile(savedUserId);
+            const resolvedName =
+              userData.name || localProf.name || userData.username || userData.email?.split('@')[0] || '';
+            const resolvedAvatar = userData.avatarUrl || localProf.avatarUrl || '';
+            const mergedUser = {
+              ...userData,
+              uid: userData.uid || savedUserId,
+              name: resolvedName,
+              username: userData.username || resolvedName,
+              avatarUrl: resolvedAvatar,
+            };
+
+            userRef.current = mergedUser;
+            setUser(mergedUser);
+            setPlaylists(mergedUser.playlists || []);
+            setUserProfile({
+              name: resolvedName,
+              avatarUrl: resolvedAvatar,
+            });
+            hydrateUserSettings(mergedUser);
+            const restoredHistory = loadUserHistory(mergedUser);
             recentlyPlayedRef.current = restoredHistory;
             setRecentlyPlayed(restoredHistory);
           } else {
             localStorage.removeItem('userId');
           }
         } catch (error) {
-          console.error("Firebase auto-login error:", error);
+          console.error('Firebase auto-login error:', error);
         }
       }
       setLoading(false);
     };
 
     checkPersistentSession();
+  }, [hydrateUserSettings]);
+
+  const getActiveQueue = useCallback(() => {
+    if (selectedPlaylist) {
+      const playlist = playlists.find((p) => p.id === selectedPlaylist.id);
+      return playlist?.songs || [];
+    }
+    if (selectedArtist) return songs.filter((s) => s.artist === selectedArtist.name);
+    if (currentNaat && currentNaat.category) {
+      const categorySongs = songs.filter((s) => s.category === currentNaat.category);
+      if (currentNaat.category === 'tilawat') return [...categorySongs].reverse();
+      return categorySongs;
+    }
+    return songs;
+  }, [selectedPlaylist, playlists, selectedArtist, songs, currentNaat]);
+
+  const getNextTrack = useCallback(() => {
+    if (!currentNaat) return null;
+    const queue = getActiveQueue();
+    if (queue.length === 0) return null;
+    const currentIndex = queue.findIndex((s) => s.id === currentNaat.id);
+    const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % queue.length;
+    return queue[nextIndex] || null;
+  }, [currentNaat, getActiveQueue]);
+
+  // Preload next track on inactive slot when Gapless Playback is enabled (and not in Data Saver)
+  useEffect(() => {
+    if (!currentNaat || crossfadingRef.current) return;
+    const inactiveIndex = 1 - activeSlot;
+    const shouldPreload =
+      settings.gaplessPlayback && settings.autoplay && settings.streamingQuality !== 'low';
+    const nextTrack = shouldPreload ? getNextTrack() : null;
+    const nextPreloadTrack =
+      nextTrack && nextTrack.id !== currentNaat.id ? nextTrack : null;
+
+    setSlotTracks((prev) => {
+      if (prev[inactiveIndex]?.id === nextPreloadTrack?.id && prev[inactiveIndex]?.audioUrl === nextPreloadTrack?.audioUrl) {
+        return prev;
+      }
+      const next = [...prev];
+      next[inactiveIndex] = nextPreloadTrack;
+      return next;
+    });
+  }, [
+    currentNaat,
+    activeSlot,
+    settings.gaplessPlayback,
+    settings.autoplay,
+    settings.streamingQuality,
+    getNextTrack,
+  ]);
+
+  const recordHistoryForTrack = useCallback((track) => {
+    const activeUser = userRef.current;
+    if (!activeUser?.uid || settingsRef.current.privateSession || lastRecordedNaatRef.current === track) {
+      return;
+    }
+    lastRecordedNaatRef.current = track;
+    const cleanTrack = sanitizeSongForHistory(track);
+    if (!cleanTrack) return;
+
+    const filtered = recentlyPlayedRef.current.filter((song) => song.id !== cleanTrack.id);
+    const updated = [cleanTrack, ...filtered].slice(0, 15);
+    recentlyPlayedRef.current = updated;
+    setRecentlyPlayed(updated);
+
+    try {
+      const storageKey = getUserHistoryKey(activeUser.uid);
+      if (storageKey) {
+        localStorage.setItem(storageKey, JSON.stringify(updated));
+      }
+    } catch {
+      // Ignore storage failures
+    }
+
+    updateDoc(doc(db, 'users', activeUser.uid), { recentlyPlayed: updated }).catch((err) => {
+      console.error('Failed to sync listening history:', err);
+    });
   }, []);
 
-  useEffect(() => {
-    if (currentNaat && audioRef.current) {
-      // Only persist listening history when user is logged in
-      const activeUser = userRef.current;
-      if (activeUser?.uid && lastRecordedNaatRef.current !== currentNaat) {
-        lastRecordedNaatRef.current = currentNaat;
-        const cleanTrack = sanitizeSongForHistory(currentNaat);
-        if (cleanTrack) {
-          const filtered = recentlyPlayedRef.current.filter(song => song.id !== cleanTrack.id);
-          const updated = [cleanTrack, ...filtered].slice(0, 15);
-          recentlyPlayedRef.current = updated;
-          setRecentlyPlayed(updated);
-
-          try {
-            const storageKey = getUserHistoryKey(activeUser.uid);
-            if (storageKey) {
-              localStorage.setItem(storageKey, JSON.stringify(updated));
-            }
-          } catch {
-            // Ignore storage failures
-          }
-
-          updateDoc(doc(db, "users", activeUser.uid), { recentlyPlayed: updated }).catch((err) => {
-            console.error("Failed to sync listening history:", err);
-          });
-        }
+  const selectTrack = useCallback(
+    (track, { preserveCrossfade = false } = {}) => {
+      if (!track) return;
+      if (!preserveCrossfade) {
+        cancelCrossfade();
       }
+      setCurrentNaat(track);
+    },
+    [cancelCrossfade]
+  );
 
-      const playPromise = audioRef.current.play();
+  // Trigger playback whenever currentNaat changes (unless crossfade already started incoming slot)
+  useEffect(() => {
+    if (!currentNaat) return;
+    recordHistoryForTrack(currentNaat);
+
+    if (skipNextAutoPlayRef.current) {
+      skipNextAutoPlayRef.current = false;
+      return;
+    }
+
+    const slot = activeSlotRef.current;
+    const inactiveEl = getSlotElement(1 - slot);
+    if (inactiveEl && !crossfadingRef.current) {
+      inactiveEl.pause();
+      inactiveEl.currentTime = 0;
+    }
+
+    setSlotTracks((prev) => {
+      const next = [...prev];
+      next[slot] = currentNaat;
+      return next;
+    });
+
+    const timer = setTimeout(() => {
+      const el = getSlotElement(activeSlotRef.current);
+      if (!el) return;
+      el.volume = getEffectiveVolume();
+      if (settingsRef.current.equalizerPreset !== 'flat') {
+        applyEqToElement(el);
+      }
+      const playPromise = el.play();
       if (playPromise !== undefined) {
         playPromise
           .then(() => setIsPlaying(true))
-          .catch(error => {
-            if (error.name !== "AbortError") {
-              console.error("Playback blocked:", error);
+          .catch((error) => {
+            if (error.name !== 'AbortError') {
+              console.error('Playback blocked:', error);
               setIsPlaying(false);
             }
           });
       }
-    }
-  }, [currentNaat]);
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [currentNaat, recordHistoryForTrack, getSlotElement, getEffectiveVolume, applyEqToElement]);
 
   // Redirect unauthenticated users away from account-only page without blocking the rest of the website
   useEffect(() => {
@@ -484,23 +916,96 @@ function App() {
     }
   }, [user, loading, location.pathname, navigate]);
 
+  const startCrossfade = useCallback(
+    (nextTrack, crossfadeSeconds) => {
+      if (!nextTrack?.audioUrl || crossfadingRef.current) return;
+      const outgoingSlot = activeSlotRef.current;
+      const incomingSlot = 1 - outgoingSlot;
+      const outgoingEl = getSlotElement(outgoingSlot);
+      const incomingEl = getSlotElement(incomingSlot);
+      if (!outgoingEl || !incomingEl) return;
+
+      crossfadingRef.current = true;
+      activeSlotRef.current = incomingSlot;
+      setActiveSlot(incomingSlot);
+
+      setSlotTracks((prev) => {
+        const next = [...prev];
+        next[incomingSlot] = nextTrack;
+        return next;
+      });
+
+      skipNextAutoPlayRef.current = true;
+      setCurrentNaat(nextTrack);
+
+      const fadeDurationMs = Math.max(500, crossfadeSeconds * 1000);
+      const startTime = performance.now();
+
+      setTimeout(() => {
+        const activeIncoming = getSlotElement(incomingSlot);
+        if (!activeIncoming) {
+          crossfadingRef.current = false;
+          return;
+        }
+        activeIncoming.currentTime = 0;
+        activeIncoming.volume = 0;
+        if (settingsRef.current.equalizerPreset !== 'flat') {
+          applyEqToElement(activeIncoming);
+        }
+        activeIncoming
+          .play()
+          .then(() => setIsPlaying(true))
+          .catch(() => {});
+
+        crossfadeIntervalRef.current = setInterval(() => {
+          const elapsed = performance.now() - startTime;
+          const progress = Math.min(1, elapsed / fadeDurationMs);
+          const targetVol = getEffectiveVolume();
+
+          outgoingEl.volume = Math.max(0, targetVol * (1 - progress));
+          activeIncoming.volume = Math.min(1, targetVol * progress);
+
+          if (progress >= 1) {
+            clearInterval(crossfadeIntervalRef.current);
+            crossfadeIntervalRef.current = null;
+            outgoingEl.pause();
+            outgoingEl.currentTime = 0;
+            outgoingEl.volume = targetVol;
+            activeIncoming.volume = targetVol;
+            crossfadingRef.current = false;
+          }
+        }, 50);
+      }, 20);
+    },
+    [getSlotElement, getEffectiveVolume, applyEqToElement]
+  );
+
   const togglePlay = () => {
+    const activeEl = getSlotElement(activeSlotRef.current);
+    if (!activeEl) return;
     if (isPlaying) {
-      audioRef.current.pause();
+      cancelCrossfade();
+      activeEl.pause();
+      setIsPlaying(false);
     } else {
-      audioRef.current.play().catch(e => console.log(e));
+      if (settingsRef.current.equalizerPreset !== 'flat') {
+        applyEqToElement(activeEl);
+      }
+      activeEl
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch((e) => console.log(e));
     }
-    setIsPlaying(!isPlaying);
   };
 
   const handleSeek = (newTime) => {
-    if (audioRef.current) audioRef.current.currentTime = newTime;
+    const activeEl = getSlotElement(activeSlotRef.current);
+    if (activeEl) activeEl.currentTime = newTime;
     setCurrentTime(newTime);
   };
 
   const handleVolumeChange = (newVolume) => {
     setVolume(newVolume);
-    if (audioRef.current) audioRef.current.volume = newVolume;
     if (newVolume === 0) setIsMuted(true);
     else if (isMuted) setIsMuted(false);
   };
@@ -508,31 +1013,113 @@ function App() {
   const toggleMute = () => {
     if (isMuted) {
       setIsMuted(false);
-      setVolume(previousVolume.current);
-      if (audioRef.current) audioRef.current.volume = previousVolume.current;
+      setVolume(previousVolume.current || 1);
     } else {
       setIsMuted(true);
       previousVolume.current = volume;
       setVolume(0);
-      if (audioRef.current) audioRef.current.volume = 0;
     }
   };
 
+  const playNext = useCallback(() => {
+    if (!currentNaat) return;
+    const queue = getActiveQueue();
+    if (queue.length === 0) return;
+    const currentIndex = queue.findIndex((s) => s.id === currentNaat.id);
+    const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % queue.length;
+    const nextTrack = queue[nextIndex];
+    if (!nextTrack) return;
+
+    cancelCrossfade();
+
+    // If Gapless Playback preloaded this exact track in the inactive slot, swap immediately!
+    const inactiveSlot = 1 - activeSlotRef.current;
+    const preloadedTrack = slotTracks[inactiveSlot];
+    const inactiveEl = getSlotElement(inactiveSlot);
+    if (
+      settingsRef.current.gaplessPlayback &&
+      preloadedTrack?.id === nextTrack.id &&
+      inactiveEl &&
+      inactiveEl.readyState >= 2
+    ) {
+      const oldActiveEl = getSlotElement(activeSlotRef.current);
+      if (oldActiveEl) {
+        oldActiveEl.pause();
+        oldActiveEl.currentTime = 0;
+      }
+      activeSlotRef.current = inactiveSlot;
+      setActiveSlot(inactiveSlot);
+      skipNextAutoPlayRef.current = true;
+      setCurrentNaat(nextTrack);
+      inactiveEl.currentTime = 0;
+      inactiveEl.volume = getEffectiveVolume();
+      if (settingsRef.current.equalizerPreset !== 'flat') {
+        applyEqToElement(inactiveEl);
+      }
+      inactiveEl
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {});
+      return;
+    }
+
+    setCurrentNaat(nextTrack);
+  }, [
+    currentNaat,
+    getActiveQueue,
+    cancelCrossfade,
+    slotTracks,
+    getSlotElement,
+    getEffectiveVolume,
+    applyEqToElement,
+  ]);
+
+  const playPrevious = () => {
+    if (!currentNaat) return;
+    const queue = getActiveQueue();
+    if (queue.length === 0) return;
+    const currentIndex = queue.findIndex((s) => s.id === currentNaat.id);
+    const previousIndex = currentIndex === -1 ? 0 : (currentIndex - 1 + queue.length) % queue.length;
+    cancelCrossfade();
+    setCurrentNaat(queue[previousIndex]);
+  };
+
   const audioProps = {
-    isPlaying, togglePlay,
-    currentTime, duration, handleSeek,
-    volume, isMuted, handleVolumeChange, toggleMute, toggleRepeat, isRepeating
+    isPlaying,
+    togglePlay,
+    currentTime,
+    duration,
+    handleSeek,
+    volume,
+    isMuted,
+    handleVolumeChange,
+    toggleMute,
+    toggleRepeat,
+    isRepeating,
   };
 
   const handleLogin = (userData) => {
-    userRef.current = userData;
-    setUser(userData);
-    setPlaylists(userData.playlists || []);
+    const uid = userData.uid;
+    const localProf = loadLocalProfile(uid);
+    const resolvedName =
+      userData.name || localProf.name || userData.username || userData.email?.split('@')[0] || '';
+    const resolvedAvatar = userData.avatarUrl || localProf.avatarUrl || '';
+    const mergedUser = {
+      ...userData,
+      name: resolvedName,
+      username: userData.username || resolvedName,
+      avatarUrl: resolvedAvatar,
+    };
+
+    userRef.current = mergedUser;
+    setUser(mergedUser);
+    setPlaylists(mergedUser.playlists || []);
     setUserProfile({
-      name: userData.username || userData.email?.split('@')[0] || '',
-      avatarUrl: '',
+      name: resolvedName,
+      avatarUrl: resolvedAvatar,
     });
-    const restoredHistory = loadUserHistory(userData);
+    hydrateUserSettings(mergedUser);
+    const restoredHistory = loadUserHistory(mergedUser);
     recentlyPlayedRef.current = restoredHistory;
     setRecentlyPlayed(restoredHistory);
   };
@@ -545,6 +1132,7 @@ function App() {
       // Ignore storage failures
     }
     signOut(auth).catch(() => {});
+    setActiveUserUid(null);
     userRef.current = null;
     lastRecordedNaatRef.current = null;
     recentlyPlayedRef.current = [];
@@ -553,13 +1141,46 @@ function App() {
     setSelectedPlaylist(null);
     setRecentlyPlayed([]);
     setUserProfile({ name: '', avatarUrl: '' });
+    showToast('Logged out of TEZ Music');
+  };
+
+  const handleUpdateProfile = async ({ name, avatarUrl }) => {
+    const cleanName = (name || '').trim() || user?.username || 'Listener';
+    const nextAvatar = avatarUrl || '';
+    const nextProfile = { name: cleanName, avatarUrl: nextAvatar };
+
+    setUserProfile(nextProfile);
+
+    if (user?.uid) {
+      saveLocalProfile(user.uid, nextProfile);
+      const updatedUser = {
+        ...user,
+        name: cleanName,
+        username: cleanName,
+        avatarUrl: nextAvatar,
+      };
+      userRef.current = updatedUser;
+      setUser(updatedUser);
+
+      try {
+        await updateDoc(doc(db, 'users', user.uid), {
+          name: cleanName,
+          username: cleanName,
+          avatarUrl: nextAvatar,
+        });
+        showToast('Profile updated successfully!');
+      } catch (error) {
+        console.error('Failed to update profile in Firestore:', error);
+        showToast('Profile saved locally (sync pending).');
+      }
+    }
   };
 
   const handleSaveToPlaylist = async (playlistName, track) => {
-    if (!user) return alert("Please login to save tracks to playlists!");
-    if (!track) return alert("Please select and play a track before adding it to a playlist!");
+    if (!user) return showToast('Please login to save tracks to playlists!');
+    if (!track) return showToast('Please select and play a track before adding it to a playlist!');
 
-    const existingPlaylist = playlists.find(p => p.name === playlistName);
+    const existingPlaylist = playlists.find((p) => p.name === playlistName);
     let updatedPlaylists;
 
     if (!existingPlaylist) {
@@ -571,11 +1192,11 @@ function App() {
       };
       updatedPlaylists = [newPlaylist, ...playlists];
     } else {
-      if ((existingPlaylist.songs || []).some(s => s.title === track.title)) {
-        alert("This track is already in the playlist!");
+      if ((existingPlaylist.songs || []).some((s) => s.title === track.title)) {
+        showToast('This track is already in the playlist!');
         return;
       }
-      updatedPlaylists = playlists.map(p => {
+      updatedPlaylists = playlists.map((p) => {
         if (p.name === playlistName) {
           const updatedSongs = [...(p.songs || []), track];
           return { ...p, songs: updatedSongs, trackCount: updatedSongs.length };
@@ -585,91 +1206,160 @@ function App() {
     }
 
     setPlaylists(updatedPlaylists);
-    alert(`Added to ${playlistName}! 🎵`);
+    showToast(`Added to ${playlistName}! 🎵`);
 
     if (user && user.uid) {
       try {
-        const userDocRef = doc(db, "users", user.uid);
+        const userDocRef = doc(db, 'users', user.uid);
         await updateDoc(userDocRef, { playlists: updatedPlaylists });
       } catch (err) {
-        console.error("Failed to sync structural playlist to Firebase:", err);
+        console.error('Failed to sync structural playlist to Firebase:', err);
       }
     }
   };
 
-  const getActiveQueue = () => {
-    if (selectedPlaylist) {
-      const playlist = playlists.find(p => p.id === selectedPlaylist.id);
-      return playlist?.songs || [];
-    }
-    if (selectedArtist) return songs.filter(s => s.artist === selectedArtist.name);
-    if (currentNaat && currentNaat.category) {
-      const categorySongs = songs.filter(s => s.category === currentNaat.category);
-      if (currentNaat.category === 'tilawat') return categorySongs.reverse();
-      return categorySongs;
-    }
-    return songs;
-  };
-
-  const playNext = () => {
-    if (!currentNaat) return;
-    const queue = getActiveQueue();
-    if (queue.length === 0) return;
-    const currentIndex = queue.findIndex(s => s.id === currentNaat.id);
-    const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % queue.length;
-    setCurrentNaat(queue[nextIndex]);
-  };
-
-  const playPrevious = () => {
-    if (!currentNaat) return;
-    const queue = getActiveQueue();
-    if (queue.length === 0) return;
-    const currentIndex = queue.findIndex(s => s.id === currentNaat.id);
-    const previousIndex = currentIndex === -1 ? 0 : (currentIndex - 1 + queue.length) % queue.length;
-    setCurrentNaat(queue[previousIndex]);
-  };
-
   const handleLikeNaat = async (naat) => {
-    if (!user) return alert("Please login to like tracks!");
+    if (!user) return showToast('Please login to like tracks!');
 
-    let likedPlaylist = playlists.find(p => p.name === "Liked Music");
+    let likedPlaylist = playlists.find((p) => p.name === 'Liked Music');
     let updatedPlaylists;
 
     if (!likedPlaylist) {
-      likedPlaylist = { id: Date.now(), name: "Liked Music", songs: [naat], trackCount: 1 };
+      likedPlaylist = { id: Date.now(), name: 'Liked Music', songs: [naat], trackCount: 1 };
       updatedPlaylists = [...playlists, likedPlaylist];
     } else {
-      if (likedPlaylist.songs.some(s => s.id === naat.id)) return;
+      if (likedPlaylist.songs.some((s) => s.id === naat.id)) return;
       likedPlaylist = {
         ...likedPlaylist,
         songs: [...likedPlaylist.songs, naat],
         trackCount: likedPlaylist.songs.length + 1,
       };
-      updatedPlaylists = playlists.map(p => p.name === "Liked Music" ? likedPlaylist : p);
+      updatedPlaylists = playlists.map((p) => (p.name === 'Liked Music' ? likedPlaylist : p));
     }
 
     setPlaylists(updatedPlaylists);
-    alert("Added to your Liked Music! ❤️");
-    const userDocRef = doc(db, "users", user.uid);
+    showToast('Added to your Liked Music! ❤️');
+    const userDocRef = doc(db, 'users', user.uid);
     await updateDoc(userDocRef, { playlists: updatedPlaylists });
   };
 
   const handleUnlikeNaat = async (naat) => {
     if (!user) return;
-    const likedPlaylistIndex = playlists.findIndex(p => p.name === "Liked Music");
+    const likedPlaylistIndex = playlists.findIndex((p) => p.name === 'Liked Music');
     if (likedPlaylistIndex === -1) return;
 
     const likedPlaylist = { ...playlists[likedPlaylistIndex] };
-    likedPlaylist.songs = likedPlaylist.songs.filter(s => s.id !== naat.id);
+    likedPlaylist.songs = likedPlaylist.songs.filter((s) => s.id !== naat.id);
     likedPlaylist.trackCount = likedPlaylist.songs.length;
 
     const updatedPlaylists = [...playlists];
     updatedPlaylists[likedPlaylistIndex] = likedPlaylist;
 
     setPlaylists(updatedPlaylists);
-    alert("Removed from Liked Music");
-    const userDocRef = doc(db, "users", user.uid);
+    showToast('Removed from Liked Music');
+    const userDocRef = doc(db, 'users', user.uid);
     await updateDoc(userDocRef, { playlists: updatedPlaylists });
+  };
+
+  const handleSlotTimeUpdate = (slotIndex, event) => {
+    if (slotIndex !== activeSlotRef.current) return;
+    const el = event.currentTarget;
+    const pos = el.currentTime || 0;
+    setCurrentTime(pos);
+    if (currentNaat?.id) {
+      lastProgressRef.current = { trackId: currentNaat.id, time: pos };
+    }
+
+    const crossfadeSec = settingsRef.current.crossfade;
+    if (
+      crossfadeSec > 0 &&
+      !isRepeatingRef.current &&
+      settingsRef.current.autoplay &&
+      !crossfadingRef.current &&
+      !el.paused &&
+      Number.isFinite(el.duration) &&
+      el.duration > crossfadeSec + 1.5
+    ) {
+      const remaining = el.duration - el.currentTime;
+      if (remaining > 0 && remaining <= crossfadeSec) {
+        const queue = getActiveQueue();
+        const nextTrack = getNextTrack();
+        if (nextTrack && (queue.length > 1 || nextTrack.id !== currentNaat?.id)) {
+          startCrossfade(nextTrack, crossfadeSec);
+        }
+      }
+    }
+  };
+
+  const handleSlotLoadedMetadata = (slotIndex, event) => {
+    const el = event.currentTarget;
+    if (slotIndex === activeSlotRef.current) {
+      setDuration(el.duration || 0);
+      if (pendingResumeRef.current.time > 0) {
+        el.currentTime = Math.min(pendingResumeRef.current.time, el.duration || pendingResumeRef.current.time);
+        const shouldPlay = pendingResumeRef.current.shouldPlay;
+        pendingResumeRef.current = { time: 0, shouldPlay: false };
+        if (shouldPlay) {
+          el.play().then(() => setIsPlaying(true)).catch(() => {});
+        }
+      }
+    }
+  };
+
+  const handleSlotEnded = (slotIndex) => {
+    if (slotIndex !== activeSlotRef.current || isRepeatingRef.current) return;
+    if (crossfadingRef.current) return;
+    if (settingsRef.current.autoplay) {
+      playNext();
+    } else {
+      setIsPlaying(false);
+    }
+  };
+
+  const handleSlotError = (slotIndex, track, usedCors) => {
+    if (!track?.audioUrl || !usedCors) return;
+    if (!corsBlockedUrlsRef.current.has(track.audioUrl)) {
+      const el = getSlotElement(slotIndex);
+      if (slotIndex === activeSlotRef.current && el) {
+        pendingResumeRef.current = {
+          time: el.currentTime || 0,
+          shouldPlay: isPlayingRef.current,
+        };
+      }
+      setCorsBlockedUrls((prev) => {
+        const next = new Set(prev);
+        next.add(track.audioUrl);
+        return next;
+      });
+      if (settingsRef.current.equalizerPreset !== 'flat') {
+        showToast('Playing external track directly (Equalizer limited by source CORS).');
+      }
+    }
+  };
+
+  const renderAudioSlot = (slotIndex) => {
+    const track = slotTracks[slotIndex];
+    const refObj = slotIndex === 0 ? audioSlot0Ref : audioSlot1Ref;
+    const isActive = activeSlot === slotIndex;
+    const wantsCors = settings.equalizerPreset !== 'flat';
+    const allowCors = Boolean(
+      wantsCors && track?.audioUrl && !corsBlockedUrls.has(track.audioUrl)
+    );
+
+    return (
+      <audio
+        key={`slot-${slotIndex}-${allowCors ? 'cors' : 'plain'}`}
+        ref={refObj}
+        src={track?.audioUrl || undefined}
+        crossOrigin={allowCors ? 'anonymous' : undefined}
+        preload={isActive ? audioPreloadFromOption(currentQualityOption, track) : 'auto'}
+        loop={isActive && isRepeating}
+        onEnded={() => handleSlotEnded(slotIndex)}
+        onTimeUpdate={(e) => handleSlotTimeUpdate(slotIndex, e)}
+        onLoadedMetadata={(e) => handleSlotLoadedMetadata(slotIndex, e)}
+        onError={() => handleSlotError(slotIndex, track, allowCors)}
+      />
+    );
   };
 
   // ✨ PRO UI: ELITE LAUNCH LOADING SCREEN!
@@ -702,15 +1392,8 @@ function App() {
         <meta property="og:site_name" content="TEZ Music" />
       </Helmet>
 
-      <audio
-        ref={audioRef}
-        src={currentNaat?.audioUrl}
-        preload="metadata"
-        loop={isRepeating}
-        onEnded={() => !isRepeating && playNext()}
-        onTimeUpdate={() => setCurrentTime(audioRef.current?.currentTime || 0)}
-        onLoadedMetadata={() => setDuration(audioRef.current?.duration || 0)}
-      />
+      {renderAudioSlot(0)}
+      {renderAudioSlot(1)}
 
       {/* ✨ ADVANCED UI: GLOBAL FROSTED FLOATING TOAST SNACKBAR */}
       {toastMessage && (
@@ -724,7 +1407,7 @@ function App() {
           <span className="text-sm font-semibold tracking-wide">{toastMessage}</span>
           <button
             onClick={() => setToastMessage(null)}
-            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] ml-2 p-1 focus:outline-none font-bold"
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] ml-2 p-1 focus:outline-none font-bold cursor-pointer"
           >
             ✕
           </button>
@@ -737,18 +1420,19 @@ function App() {
         onLogin={handleLogin}
         onLogout={handleLogout}
         userProfile={userProfile}
-        toggleSidebar={() => setIsSidebarOpen(prev => !prev)}
+        toggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
         closeSidebar={() => setIsSidebarOpen(false)}
         onAdminClick={() => {
           navigate('/admin');
         }}
         songs={songs}
-        onPlay={(naat) => setCurrentNaat(naat)}
+        siteUpdates={siteUpdates}
+        onPlay={(naat) => selectTrack(naat)}
         onSearchFocus={ensureAllSongsLoaded}
       />
 
       {/* MAIN CONTENT AREA */}
-      <div className='flex flex-1 w-full overflow-hidden relative'>
+      <div className="flex flex-1 w-full overflow-hidden relative">
         <Sidebar
           isOpen={isSidebarOpen && !isOverlayRoute}
           onClose={() => setIsSidebarOpen(false)}
@@ -766,40 +1450,50 @@ function App() {
         >
           <Suspense fallback={<RouteFallback />}>
             <Routes>
-              <Route path="/" element={
-                <Main
-                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
-                  songs={songs}
-                  artists={artists}
-                  onArtistClick={(artist) => {
-                    setSelectedArtist(artist);
-                    navigate(`/artist/${artist.id}`);
-                  }}
-                  recentlyPlayed={user ? recentlyPlayed : []}
-                  isLoading={musicLoading}
-                  hasMoreSongs={hasMoreSongs}
-                  onLoadMoreSongs={loadMoreSongs}
-                  hasMoreArtists={hasMoreArtists}
-                  onLoadMoreArtists={loadMoreArtists}
-                />
-              } />
-
-              <Route path="/player" element={
-                <div className="fixed inset-0 z-[10002] bg-[var(--bg-app)]">
-                  <PlayPage
-                    naat={currentNaat}
-                    user={user}
-                    playPrevious={playPrevious}
-                    playNext={playNext}
-                    onClose={() => navigate('/')}
-                    userPlaylists={playlists}
-                    handleLikeNaat={handleLikeNaat}
-                    handleUnlikeNaat={handleUnlikeNaat}
-                    onSaveToPlaylist={(playlistName) => handleSaveToPlaylist(playlistName, currentNaat)}
-                    {...audioProps}
+              <Route
+                path="/"
+                element={
+                  <Main
+                    onPlay={(naat) => {
+                      setIsSidebarOpen(false);
+                      selectTrack(naat);
+                      navigate('/player');
+                    }}
+                    songs={songs}
+                    artists={artists}
+                    onArtistClick={(artist) => {
+                      setSelectedArtist(artist);
+                      navigate(`/artist/${artist.id}`);
+                    }}
+                    recentlyPlayed={user ? recentlyPlayed : []}
+                    isLoading={musicLoading}
+                    hasMoreSongs={hasMoreSongs}
+                    onLoadMoreSongs={loadMoreSongs}
+                    hasMoreArtists={hasMoreArtists}
+                    onLoadMoreArtists={loadMoreArtists}
                   />
-                </div>
-              } />
+                }
+              />
+
+              <Route
+                path="/player"
+                element={
+                  <div className="fixed inset-0 z-[10002] bg-[var(--bg-app)]">
+                    <PlayPage
+                      naat={currentNaat}
+                      user={user}
+                      playPrevious={playPrevious}
+                      playNext={playNext}
+                      onClose={() => navigate('/')}
+                      userPlaylists={playlists}
+                      handleLikeNaat={handleLikeNaat}
+                      handleUnlikeNaat={handleUnlikeNaat}
+                      onSaveToPlaylist={(playlistName) => handleSaveToPlaylist(playlistName, currentNaat)}
+                      {...audioProps}
+                    />
+                  </div>
+                }
+              />
 
               <Route
                 path="/settings"
@@ -807,43 +1501,94 @@ function App() {
                   <SettingsView
                     user={user}
                     userProfile={userProfile}
-                    onUpdateProfile={setUserProfile}
+                    onUpdateProfile={handleUpdateProfile}
                     onLogout={handleLogout}
+                    onNotify={showToast}
                   />
                 }
               />
-              <Route path="/playlist/:id" element={<PlaylistView allPlaylists={playlists} onPlay={(naat) => setCurrentNaat(naat)} onUnlike={handleUnlikeNaat} />} />
-              <Route path="/artist/:id" element={<ArtistView artists={artists} songs={songs} onPlay={(naat) => setCurrentNaat(naat)} onBack={() => navigate('/')} ensureAllSongsLoaded={ensureAllSongsLoaded} ensureAllArtistsLoaded={ensureAllArtistsLoaded} />} />
-              <Route path="/admin" element={user?.email === "mdtaffique@gmail.com" ? <AdminDashboard onAddSong={handleAddNewSong} onBack={() => navigate('/')} /> : <div className="p-10 text-[var(--text-primary)]">Access Denied</div>} />
+              <Route
+                path="/playlist/:id"
+                element={
+                  <PlaylistView
+                    allPlaylists={playlists}
+                    onPlay={(naat) => selectTrack(naat)}
+                    onUnlike={handleUnlikeNaat}
+                  />
+                }
+              />
+              <Route
+                path="/artist/:id"
+                element={
+                  <ArtistView
+                    artists={artists}
+                    songs={songs}
+                    onPlay={(naat) => selectTrack(naat)}
+                    onBack={() => navigate('/')}
+                    ensureAllSongsLoaded={ensureAllSongsLoaded}
+                    ensureAllArtistsLoaded={ensureAllArtistsLoaded}
+                  />
+                }
+              />
+              <Route
+                path="/admin"
+                element={
+                  user?.email === 'mdtaffique@gmail.com' ? (
+                    <AdminDashboard onAddSong={handleAddNewSong} onBack={() => navigate('/')} />
+                  ) : (
+                    <div className="p-10 text-[var(--text-primary)]">Access Denied</div>
+                  )
+                }
+              />
 
-              <Route path="/login" element={
-                <Main
-                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
-                  songs={songs}
-                  artists={artists}
-                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }}
-                  recentlyPlayed={user ? recentlyPlayed : []}
-                  isLoading={musicLoading}
-                  hasMoreSongs={hasMoreSongs}
-                  onLoadMoreSongs={loadMoreSongs}
-                  hasMoreArtists={hasMoreArtists}
-                  onLoadMoreArtists={loadMoreArtists}
-                />
-              } />
-              <Route path="/signup" element={
-                <Main
-                  onPlay={(naat) => { setIsSidebarOpen(false); setCurrentNaat(naat); navigate('/player'); }}
-                  songs={songs}
-                  artists={artists}
-                  onArtistClick={(artist) => { setSelectedArtist(artist); navigate(`/artist/${artist.id}`); }}
-                  recentlyPlayed={user ? recentlyPlayed : []}
-                  isLoading={musicLoading}
-                  hasMoreSongs={hasMoreSongs}
-                  onLoadMoreSongs={loadMoreSongs}
-                  hasMoreArtists={hasMoreArtists}
-                  onLoadMoreArtists={loadMoreArtists}
-                />
-              } />
+              <Route
+                path="/login"
+                element={
+                  <Main
+                    onPlay={(naat) => {
+                      setIsSidebarOpen(false);
+                      selectTrack(naat);
+                      navigate('/player');
+                    }}
+                    songs={songs}
+                    artists={artists}
+                    onArtistClick={(artist) => {
+                      setSelectedArtist(artist);
+                      navigate(`/artist/${artist.id}`);
+                    }}
+                    recentlyPlayed={user ? recentlyPlayed : []}
+                    isLoading={musicLoading}
+                    hasMoreSongs={hasMoreSongs}
+                    onLoadMoreSongs={loadMoreSongs}
+                    hasMoreArtists={hasMoreArtists}
+                    onLoadMoreArtists={loadMoreArtists}
+                  />
+                }
+              />
+              <Route
+                path="/signup"
+                element={
+                  <Main
+                    onPlay={(naat) => {
+                      setIsSidebarOpen(false);
+                      selectTrack(naat);
+                      navigate('/player');
+                    }}
+                    songs={songs}
+                    artists={artists}
+                    onArtistClick={(artist) => {
+                      setSelectedArtist(artist);
+                      navigate(`/artist/${artist.id}`);
+                    }}
+                    recentlyPlayed={user ? recentlyPlayed : []}
+                    isLoading={musicLoading}
+                    hasMoreSongs={hasMoreSongs}
+                    onLoadMoreSongs={loadMoreSongs}
+                    hasMoreArtists={hasMoreArtists}
+                    onLoadMoreArtists={loadMoreArtists}
+                  />
+                }
+              />
             </Routes>
           </Suspense>
         </div>
@@ -857,11 +1602,16 @@ function App() {
         playNext={playNext}
         playPrevious={playPrevious}
         songs={songs}
-        onPlay={(naat) => setCurrentNaat(naat)}
+        onPlay={(naat) => selectTrack(naat)}
         {...audioProps}
       />
     </div>
   );
+}
+
+function audioPreloadFromOption(qualityOption, track) {
+  if (!track?.audioUrl) return 'none';
+  return qualityOption?.preload || 'metadata';
 }
 
 export default App;

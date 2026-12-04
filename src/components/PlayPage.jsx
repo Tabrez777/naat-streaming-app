@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useColor } from 'color-thief-react';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '../context/useTheme';
+import { useSettings } from '../context/useSettings';
 
 const PlayPage = ({
   naat,
@@ -25,6 +26,7 @@ const PlayPage = ({
 }) => {
   const navigate = useNavigate();
   const { theme } = useTheme();
+  const { settings } = useSettings();
   const { data: dominantColor, loading } = useColor(naat?.coverUrl, 'hex', {
     crossOrigin: 'anonymous',
   });
@@ -69,6 +71,15 @@ const PlayPage = ({
 
   const handleDownload = async () => {
     if (!naat?.audioUrl) return;
+
+    const conn = typeof navigator !== 'undefined'
+      ? navigator.connection || navigator.mozConnection || navigator.webkitConnection
+      : null;
+
+    if (settings.wifiOnlyDownloads && conn && (conn.type === 'cellular' || conn.saveData)) {
+      alert("Download blocked: 'Download Over Wi-Fi Only' is enabled in Settings.");
+      return;
+    }
 
     try {
       const response = await fetch(naat.audioUrl);

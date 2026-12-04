@@ -161,3 +161,18 @@ html, body {
     transition-duration: 300ms !important;
   }
 }
+
+/* Reduced GPU effects when Hardware Acceleration is toggled off in Settings */
+html[data-hw-accel="off"],
+html[data-hw-accel="off"] * {
+  scroll-behavior: auto !important;
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+}
+html[data-hw-accel="off"] [class*="backdrop-blur"],
+html[data-hw-accel="off"] .sticky[class*="backdrop-blur"],
+html[data-hw-accel="off"] .fixed[class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
